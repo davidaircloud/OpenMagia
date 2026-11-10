@@ -5607,7 +5607,13 @@ def run_sheet_job(sheet_id, project):
                                      references=[r["keep"] for r in refs],
                                      recipe=sheet.get("recipe", "turn-6"),
                                      style=sheet.get("style", "match"))
-        cmd = [H3_BIN, "-d", H3_MODEL, "-p", prompt, "-o", str(out),
+        # Character sheets use the native Ref2VA command and extraction
+        # pipeline. The FastVideo selector stores a Python interpreter,
+        # which cannot accept these native H3 arguments.
+        sheet_bin = Path(DEFAULTS["h3_bin"] if using_fastvideo() else H3_BIN).expanduser().resolve()
+        if not sheet_bin.is_file() or not os.access(sheet_bin, os.X_OK):
+            raise ValueError("Compose Character requires native MiniMax H3. Install it in Settings → Models, then retry.")
+        cmd = [str(sheet_bin), "-d", H3_MODEL, "-p", prompt, "-o", str(out),
                "--width", str(params["width"]), "--height", str(params["height"]),
                "--frames", str(params["frames"]), "--steps", str(params["steps"]),
                "--layers", str(params["layers"]), "--reuse", str(params["reuse"]),
@@ -5617,7 +5623,7 @@ def run_sheet_job(sheet_id, project):
 
         sheet_progress[sheet_id] = {"phase": "starting", "completed": 0, "total": 1}
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                text=True, cwd=str(Path(H3_BIN).parent),
+                                text=True, cwd=str(sheet_bin.parent),
                                 start_new_session=(os.name != "nt"))
         sheet_proc = proc
         tail = []

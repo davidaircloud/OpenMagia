@@ -7,6 +7,30 @@ import server
 
 
 class GenerationQueueTests(unittest.TestCase):
+    def test_fastvideo_selection_uses_native_h3_for_character_sheet(self):
+        sheet = {"id": "ruby", "references": [{"mediaId": "portrait"}]}
+        project = {"slug": "test", "sheets": [sheet],
+                   "media": [{"id": "portrait", "kind": "image", "src": "portrait.png"}]}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            native = root / "h3"
+            native.touch(mode=0o755)
+            process = mock.Mock(stderr=[])
+            process.wait.return_value = 1
+            with mock.patch.object(server, "H3_BIN", str(server.fast_video.PYTHON)), \
+                 mock.patch.dict(server.DEFAULTS, {"h3_bin": str(native)}), \
+                 mock.patch.object(server, "load_project_slug", return_value=project), \
+                 mock.patch.object(server, "save_project"), \
+                 mock.patch.object(server, "proj_dir", return_value=root), \
+                 mock.patch.object(server, "abs_media", return_value=root / "portrait.png"), \
+                 mock.patch.object(server, "pump_sheet_queue"), \
+                 mock.patch.object(server.subprocess, "Popen", return_value=process) as spawn:
+                server.run_sheet_job("ruby", project)
+            command = spawn.call_args.args[0]
+            self.assertEqual(str(native.resolve()), command[0])
+            self.assertEqual(str(native.resolve().parent), spawn.call_args.kwargs["cwd"])
+            self.assertEqual(str(root / "portrait.png"), command[command.index("--ref-image") + 1])
+
     def test_sheet_completion_during_recovery_cannot_be_resurrected(self):
         import copy
         persisted = {"slug": "test", "scenes": [], "media": [],
