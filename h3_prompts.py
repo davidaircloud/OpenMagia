@@ -195,7 +195,7 @@ def format_prompt(*, idea, style, frames, mode="t2va", characters=(), answers=No
 
 
 def format_image_prompt(*, idea, style="", mode="t2va", characters=(), answers=None):
-    """Format a five-frame H3 run as a still-image composition experiment."""
+    """Format a short H3 video render as a still-image composition."""
     answers = answers or {}
     validate_references(characters)
     idea = _clean(idea, "A visually clear, precisely composed still image.")
@@ -205,7 +205,7 @@ def format_image_prompt(*, idea, style="", mode="t2va", characters=(), answers=N
     text = _clean(answers.get("text"), "no visible text unless explicitly requested")
     description = (f"{style} Create one finished still image, not a moving sequence. Subject and intent: {idea} "
                    f"Environment: {setting}. Composition and camera: {camera}. Visible text: {text}. "
-                   "Hold the same composition across all five decoded frames; no cuts, transitions, camera movement, animation, duplicate subjects, or temporal progression.")
+                   "Hold the same composition throughout the render; no cuts, transitions, camera movement, animation, duplicate subjects, or temporal progression.")
     if mode == "ref2va":
         definitions, retention, pic = [], [], 0
         for subject, char in enumerate(characters, 1):

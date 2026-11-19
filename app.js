@@ -2650,9 +2650,10 @@ function renderGenerate() {
 }
 
 function currentImageModel(){return engine?.image_model||'h3';}
+const H3_STILL_NAME='MiniMax H3 Video Stills';
 function imageModelCards(){
   return [
-    {id:'h3',name:'Default',type:'Image',detail:'Still images using the native H3 engine',available:!!engine?.video_backends?.find(item=>item.id==='h3-metal')?.ready},
+    {id:'h3',name:H3_STILL_NAME,type:'Image',detail:'Exports a frame from a short render. Uses the H3 video installation.',available:!!engine?.video_backends?.find(item=>item.id==='h3-metal')?.ready},
     {id:'h3-image',name:'MiniMax H3 Images',type:'Image',detail:'Text to image and image editing · up to 4K',available:!!engine?.h3_image?.ready},
     {id:'qwen-image',name:'Qwen-Image-2.1-Turbo',type:'Image',detail:'Text to image and image editing',available:!!engine?.qwen_image?.ready}
   ];
@@ -4201,9 +4202,10 @@ async function openModelUninstall(installationId,knownManagement=null){
   $('#modelUninstallSubtitle').textContent='Remove this model and its managed files from this computer.';
   const roleOf=item=>['qwen-image','h3-image'].includes(item.backend_id)?'image':item.backend_id==='yue2'?'music':item.backend_id==='qwen2.5-7b'?'refinement':'video';
   const alternatives=(management.installations||[]).filter(item=>item.id!==installationId&&item.available&&roleOf(item)===roleOf(installation));
+  const imageFallback=roleOf(installation)==='image'&&imageModelCards()[0].available;
   const installedChoices=alternatives.map(item=>'<div class="replacementRow"><span><b>'+esc(item.name)+'</b><small>'+esc(item.path)+'</small></span><button class="btn ghost" data-use-replacement="'+esc(item.id)+'">Use instead</button></div>').join('');
   const medium=roleOf(installation)==='image'?'Image':installation.backend_id==='yue2'?'Music':installation.backend_id==='qwen2.5-7b'?'Prompt refinement':'Video';
-  $('#modelUninstallBody').innerHTML='<div class="uninstallModelSummary"><b>'+esc(installation.name)+'</b><span>'+esc(installation.path)+'</span></div>'+(installation.active?'<div class="uninstallNotice"><strong>'+(installedChoices?'Choose another '+medium.toLowerCase()+' model first':medium+' generation will be unavailable')+'</strong><p>'+(installedChoices?'Switch below, then remove this installation.':'You can still edit projects and use existing media. Reinstall the model whenever you want to generate again.')+'</p></div>':'')+(installedChoices?'<section class="replacementSection"><h3>Other installed models</h3>'+installedChoices+'</section>':'');
+  $('#modelUninstallBody').innerHTML='<div class="uninstallModelSummary"><b>'+esc(installation.name)+'</b><span>'+esc(installation.path)+'</span></div>'+(installation.active?'<div class="uninstallNotice"><strong>'+(installedChoices?'Choose another '+medium.toLowerCase()+' model first':imageFallback?'Switches to '+H3_STILL_NAME:medium+' generation will be unavailable')+'</strong><p>'+(installedChoices?'Switch below, then remove this installation.':imageFallback?'Your existing images stay in the project.':'You can still edit projects and use existing media. Reinstall the model whenever you want to generate again.')+'</p></div>':'')+(installedChoices?'<section class="replacementSection"><h3>Other installed models</h3>'+installedChoices+'</section>':'');
   const confirm=$('#modelUninstallConfirm');confirm.disabled=false;confirm.textContent='Uninstall and remove files';
   $$('[data-use-replacement]',$('#modelUninstallBody')).forEach(button=>button.addEventListener('click',async()=>{const replacement=alternatives.find(item=>item.id===button.dataset.useReplacement);if(!replacement)return;button.disabled=true;try{await api('/api/models/select',{method:'POST',body:{kind:roleOf(replacement)==='image'?'image_backend':'h3_backend',model_id:replacement.backend_id,role:roleOf(replacement)==='image'?'image_generation':'video_generation'}});toast('Using '+replacement.name,'ok');await refresh();await openModelUninstall(installationId);renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}}));
   const sheet=$('#modelUninstallSheet');sheet.classList.add('on');sheet.setAttribute('aria-hidden','false');$('#modelUninstallClose').focus({preventScroll:true});
@@ -4236,7 +4238,7 @@ async function renderSettings() {
   const runtimeInstall=rs.kind==='ready'?'':'<div class="modelInstallRow '+rs.kind+'"><span><b>Generation tools</b><small>FFmpeg</small>'+installError(ri)+'</span><strong>'+rs.label+'</strong><button class="btn ghost modelInstall" data-install-model="runtime" '+(rs.disabled?'disabled':'')+'>'+rs.button+'</button></div>';
   const music=management.music||{},musicSelection=music.selection||{},musicJob=(e.model_installs||{}).yue||{};
   const items=(management.installations||[]).filter(item=>item.available||(['fastvideo','h3-image'].includes(item.backend_id)&&item.present));
-  if(imageModelCards()[0].available)items.push({backend_id:'h3',name:'Default',media:'image',available:true,active:currentImageModel()==='h3'});
+  if(imageModelCards()[0].available)items.push({backend_id:'h3',name:H3_STILL_NAME,media:'image',available:true,active:currentImageModel()==='h3'});
   const installed=groupModels(items, modelGroup, item=>{
     const group=modelGroup(item),id=item.backend_id;
     const component=({yue2:'yue','qwen2.5-7b':'formatter','h3-metal':'h3'})[id]||id;
@@ -4244,7 +4246,7 @@ async function renderSettings() {
     const use=item.available&&!item.active&&(group==='video'||group==='image')
       ?'<button class="btn primary" data-use-'+group+'-backend="'+esc(id)+'">Use</button>':'';
     const manage=item.managed?'<button class="btn ghost" data-update-model="'+esc(component)+'" '+(working?'disabled':'')+'>'+(working?'Checking…':'Check for updates')+'</button><button class="btn ghost danger" data-uninstall-model="'+esc(item.id)+'">Uninstall</button>':'';
-    return '<div class="managedModelRow"><span><b>'+esc(modelDisplayName(item))+'</b></span><em>'+(working?'Downloading…':item.available?(item.active?'Active':'Installed'):'Download incomplete')+'</em><div class="managedModelActions">'+use+manage+'</div></div>';
+    return '<div class="managedModelRow"><span><b>'+esc(modelDisplayName(item))+'</b>'+(id==='h3'?'<small>Uses the H3 video installation</small>':'')+'</span><em>'+(working?'Downloading…':item.available?(item.active?'Active':'Installed'):'Download incomplete')+'</em><div class="managedModelActions">'+use+manage+'</div></div>';
   },'managedModelList')||'<p class="modelEmpty">No models installed.</p>';
   const availableItems=(management.catalog||[]).filter(item=>item.compatible);
   const available=groupModels(availableItems, item=>item.media, item=>{const job=(e.model_installs||{})[item.install_component]||{},running=job.status==='running',failed=job.status==='error',progress=Number.isFinite(job.progress)?' '+job.progress+'%':'';return '<div class="backendCard"><div class="backendTitle"><b>'+esc(modelDisplayName(item))+'</b></div><p>'+esc(item.summary)+'</p><small>'+esc(item.disk_gb+' GB disk')+'</small>'+(failed?'<small class="modelInstallError">'+esc(job.message||'Installation failed')+'</small>':'')+'<div class="backendActions">'+(item.installed?'<span>Installed</span>':item.requirements_met?'<button class="btn ghost" data-install-backend="'+esc(item.id)+'" data-install-component="'+esc(item.install_component)+'" '+(running?'disabled':'')+'>'+(running?'Downloading…'+progress:'Install')+'</button>':'<span>Unavailable on this computer</span>')+'</div></div>';},'backendGrid')||'<div class="modelUnavailable"><b>No local generation models are available for this computer.</b></div>';

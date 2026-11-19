@@ -40,3 +40,4 @@ class H3ImageTests(unittest.TestCase):
         self.assertIn("--prompt=- Edit <Picture 2>", cmd)
         self.assertEqual(cmd[-4:], ["--reference", "/a.png", "--reference", "/b.png"])
         self.assertNotIn("--steps", cmd)
+        self.assertNotIn("--progress", cmd)

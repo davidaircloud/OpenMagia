@@ -699,6 +699,7 @@ def uninstall_managed_model(installation_id):
             raise ValueError("No safe managed H3 Image installation receipt.")
         was_active = active_image_model() == "h3-image"
         shutil.rmtree(target)
+        reset_removed_image_selection("h3-image")
         registry["installations"] = [x for x in items if x.get("id") != installation_id]
         _save_model_registry(registry)
         return {"ok":True, "removed":str(target), "active_removed":was_active}
@@ -708,10 +709,12 @@ def uninstall_managed_model(installation_id):
         receipt = {str(Path(value).resolve()) for value in item.get("receipt") or []}
         if not item.get("managed") or target != allowed or str(target) not in receipt:
             raise ValueError("OpenMagia has no safe managed Qwen Image installation receipt.")
+        was_active = active_image_model() == "qwen-image"
         if target.exists(): shutil.rmtree(target)
+        reset_removed_image_selection("qwen-image")
         registry["installations"] = [x for x in items if x.get("id") != installation_id]
         _save_model_registry(registry)
-        return {"ok":True, "removed":str(target), "active_removed":False}
+        return {"ok":True, "removed":str(target), "active_removed":was_active}
     if item.get("backend_id") == "h3mlx":
         target = Path(item.get("path") or "").resolve()
         allowed = H3MLX_ROOT.resolve()
@@ -1379,6 +1382,12 @@ def active_image_model():
     chosen = _saved_model_sources.get("image_model", "h3")
     module = IMAGE_MODULES.get(chosen)
     return chosen if module and module.state()["ready"] else "h3"
+
+
+def reset_removed_image_selection(model_id):
+    if _saved_model_sources.get("image_model") == model_id:
+        _saved_model_sources.pop("image_model")
+        MODEL_SOURCE_FILE.write_text(json.dumps(_saved_model_sources, indent=2) + "\n")
 
 
 def select_model_source(kind, path="", endpoint="", model_id="", role="", token=""):

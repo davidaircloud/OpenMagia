@@ -86,7 +86,7 @@ def install(report):
 
 def command(request):
     args = [str(CLI), "generate", "--models", str(HOME / "models"),
-            "--dit-mode", "stream", "--progress", "--prompt=" + request["prompt"],
+            "--dit-mode", "stream", "--prompt=" + request["prompt"],
             "--width", str(request["width"]), "--height", str(request["height"]),
             "--seed", str(request["seed"]), "--output", request["output"]]
     for ref in request["references"]:

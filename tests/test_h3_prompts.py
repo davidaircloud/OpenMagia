@@ -10,7 +10,7 @@ class H3PromptTests(unittest.TestCase):
         prompt = format_image_prompt(idea="Maria on a rainy rooftop.", style="Dim streetlights.",
                                      answers={"camera": "50mm portrait", "text": "OPEN"})
         self.assertIn("Create one finished still image", prompt)
-        self.assertIn("Hold the same composition across all five decoded frames", prompt)
+        self.assertIn("Hold the same composition throughout the render", prompt)
         self.assertIn("OPEN", prompt)
         self.assertNotIn("overall_soundscape", prompt)
         self.assertNotIn("CUT 01", prompt)

@@ -42,6 +42,7 @@ class ModelManagementTests(unittest.TestCase):
              mock.patch.object(server, "H3_MODEL", str(Path(td) / "missing-model")), \
              mock.patch.object(server, "H3MLX_BIN", Path(td) / "missing-h3mlx"), \
              mock.patch.object(server, "FORMATTER_MODEL", str(Path(td) / "missing-formatter.gguf")), \
+             mock.patch.object(server.h3_image, "state", return_value={"present": False, "ready": False}), \
              mock.patch.object(server.qwen_image, "state", return_value={"ready": False}), \
              mock.patch.object(server.fast_video, "state", return_value={"ready": False}), \
              mock.patch.object(server, "yue_local_runtime", return_value={

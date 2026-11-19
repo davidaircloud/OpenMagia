@@ -167,3 +167,6 @@ supports fixed six-step text generation and image editing with up to nine
 ordered still-image references in OpenMagia. Refer to them as `<Picture 1>`,
 `<Picture 2>`, and so on. Choose an aspect ratio, seed and output preset
 from 512 px preview through 4096 px on the longest edge.
+
+See the [local image model comparison](https://openmagia.com/image-comparison.html)
+for native-resolution samples, matched prompts and seeds, and render times.
