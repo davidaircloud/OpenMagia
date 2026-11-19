@@ -689,10 +689,10 @@ class TimelineCompositionTests(unittest.TestCase):
         self.assertNotIn("PROJECT_STYLE_SHOULD_NOT_LEAK", prompt)
         self.assertNotIn("LEGACY_STYLE_SHOULD_NOT_LEAK", prompt)
 
-    def test_image_generation_uses_exact_five_frame_minimum(self):
+    def test_image_generation_uses_decoder_frame_minimum(self):
         params = server.clamp_generation_params({"width": 768, "height": 768, "frames": 56,
                                                   "steps": 30, "layers": 50, "reuse": 1}, "image")
-        self.assertEqual(params["frames"], 5)
+        self.assertEqual(params["frames"], 22)
         self.assertEqual(server.next_image_name({"scenes": [{"name": "Image 1"}, {"name": "Scene 1"}]}), "Image 2")
 
     def test_generation_clamps_to_h3_minimum_denoising_steps(self):

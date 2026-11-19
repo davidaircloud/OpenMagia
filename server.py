@@ -8,6 +8,7 @@ to a single MP4 via the NLE compositor (nle.py).
 import atexit
 import continuity_repair
 import qwen_image
+import h3_image
 import fast_video
 from model_readiness import partition_ready
 import hashlib
@@ -176,6 +177,12 @@ MODEL_BACKENDS = [
      "source":"https://github.com/multimodal-art-projection/YuE",
      "supports":["lyrics","instrumental","style-tags","abc-score","seed","loras"],
      "sizes_gb":[7.3, 0.53]},
+    {"id":"h3-image", "name":h3_image.NAME, "provider":"MiniMax",
+     "platforms":["darwin-arm64"], "disk_gb":52, "stability":"experimental",
+     "install_component":"h3-image", "media":"image", "role":"image_generation",
+     "summary":"Local image generation and editing · six steps · INT8 MLX",
+     "source":"https://huggingface.co/MiniMaxAI/MiniMax-H3-Image",
+     "supports":["text-to-image","image-editing","image-references"]},
     {"id":"qwen-image", "name":"Qwen-Image-2.1-Turbo", "provider":"Qwen",
      "platforms":["darwin-arm64","linux","win32"], "memory_min":32, "disk_gb":35,
      "stability":"experimental", "install_component":"qwen-image",
@@ -587,6 +594,11 @@ def model_management_state():
                               "name":"FastVideo · FastH3", "path":str(fast_video.HOME),
                               "managed":True, "receipt":[str(fast_video.HOME)], "media":"video"})
         _save_model_registry(registry)
+    if h3_image.state()["present"] and not any(x.get("backend_id") == "h3-image" for x in installations):
+        installations.append({"id":"install-h3-image-managed", "backend_id":"h3-image",
+                              "name":h3_image.NAME, "path":str(h3_image.HOME), "managed":True,
+                              "receipt":[str(h3_image.HOME)], "media":"image"})
+        _save_model_registry(registry)
     local_music = yue_local_runtime()
     image_install = next((item for item in installations if item.get("backend_id") == "qwen-image"), None)
     if qwen_image.state()["ready"] and not image_install:
@@ -633,6 +645,10 @@ def model_management_state():
             item["present"] = fast_video.state().get("present", False)
         if item.get("backend_id") == "qwen-image":
             item["available"] = qwen_image.state()["ready"]
+        if item.get("backend_id") == "h3-image":
+            item.update(available=h3_image.state()["ready"], present=h3_image.state()["present"])
+        if item.get("backend_id") in IMAGE_MODULES:
+            item["active"] = item["available"] and active_image_model() == item["backend_id"]
     hw = hardware_profile(); platform_id = hw["platform"]
     catalog = []
     for raw in MODEL_BACKENDS:
@@ -672,6 +688,17 @@ def uninstall_managed_model(installation_id):
             MODEL_SOURCE_FILE.write_text(json.dumps(_saved_model_sources, indent=2) + "\n")
         if target.exists():
             shutil.rmtree(target)
+        registry["installations"] = [x for x in items if x.get("id") != installation_id]
+        _save_model_registry(registry)
+        return {"ok":True, "removed":str(target), "active_removed":was_active}
+    if item.get("backend_id") == "h3-image":
+        if active_job or queue or model_installs.get("h3-image", {}).get("status") == "running":
+            raise ValueError("Wait for generation and installation to finish.")
+        target = h3_image.managed_home()
+        if not item.get("managed") or item.get("path") != str(target) or str(target) not in item.get("receipt", []) or not h3_image.state()["present"]:
+            raise ValueError("No safe managed H3 Image installation receipt.")
+        was_active = active_image_model() == "h3-image"
+        shutil.rmtree(target)
         registry["installations"] = [x for x in items if x.get("id") != installation_id]
         _save_model_registry(registry)
         return {"ok":True, "removed":str(target), "active_removed":was_active}
@@ -1345,16 +1372,29 @@ def discover_model_sources():
             pass
     return found
 
+IMAGE_MODULES = {"qwen-image": qwen_image, "h3-image": h3_image}
+
+
+def active_image_model():
+    chosen = _saved_model_sources.get("image_model", "h3")
+    module = IMAGE_MODULES.get(chosen)
+    return chosen if module and module.state()["ready"] else "h3"
+
+
 def select_model_source(kind, path="", endpoint="", model_id="", role="", token=""):
     global H3_BIN, H3_MODEL, FORMATTER_MODEL, FORMATTER_ENDPOINT, FORMATTER_MODEL_ID
     supplied = Path(path).expanduser()
     candidate = supplied.resolve()
     music_kinds = {"yue_local", "yue_worker", "yue_off"}
     expected_role = "video_generation" if kind in {"h3", "h3_backend"} else (
-        "music_generation" if kind in music_kinds else "prompt_refinement")
+        "music_generation" if kind in music_kinds else "image_generation" if kind == "image_backend" else "prompt_refinement")
     if role and role != expected_role:
         raise ValueError("That model is not compatible with the selected OpenMagia role.")
-    if kind == "h3":
+    if kind == "image_backend":
+        if model_id != "h3" and (model_id not in IMAGE_MODULES or not IMAGE_MODULES[model_id].state()["ready"]):
+            raise ValueError("Install that image model before selecting it.")
+        _saved_model_sources["image_model"] = model_id
+    elif kind == "h3":
         if using_fastvideo():
             if active_job or queue:
                 raise ValueError("Wait for queued generation to finish before switching video engines.")
@@ -1627,10 +1667,10 @@ def install_model_component(component, update=False):
         except Exception as exc:
             model_installs[component] = {"status":"error", "message":str(exc)}
         return
-    if component == "qwen-image":
+    if component in IMAGE_MODULES:
         try:
-            qwen_image.install(lambda message: model_installs.update({component: {"status": "running", "message": message}}))
-            model_installs[component] = {"status": "ready", "message": "Qwen image installed"}
+            IMAGE_MODULES[component].install(lambda message: model_installs.update({component: {"status": "running", "message": message}}))
+            model_installs[component] = {"status": "ready", "message": "Image model installed"}
         except Exception as exc:
             model_installs[component] = {"status": "error", "message": str(exc)}
         return
@@ -2761,13 +2801,18 @@ def clamp_generation_params(params, generation_type="video"):
     if generation_type == "music":
         return clamp_music_params(params)
     out = dict(params)
+    if generation_type == "image" and out.get("image_model") == "h3-image":
+        for axis in ("width", "height"):
+            out[axis] = max(256, min(4096, int(out.get(axis, 1024)) // 32 * 32))
+        out.update(steps=6, frames=1)
+        return out
     if generation_type == "image" and out.get("image_model") == "qwen-image":
         for axis in ("width", "height"):
             out[axis] = max(256, min(2048, int(out.get(axis, 1024)) // 32 * 32))
         out["steps"] = 8
         out["frames"] = 1
         return out
-    out["frames"] = 5 if generation_type == "image" else max(8, min(MAX_FRAMES, int(out.get("frames", 56))))
+    out["frames"] = 22 if generation_type == "image" else max(8, min(MAX_FRAMES, int(out.get("frames", 56))))
     # h3.c rejects fewer than two denoising steps, so clamp at the API
     # boundary instead of letting a queued job fail after process startup.
     out["steps"] = max(2, min(60, int(out.get("steps", 20))))
@@ -5053,9 +5098,10 @@ def run_music_job(scene_id, project):
             pump_queue(load_project_slug(project["slug"]))
 
 
-def run_qwen_image_job(scene_id, project):
+def run_dedicated_image_job(scene_id, project):
     global scene_proc, active_job
     scene = next(s for s in project["scenes"] if s["id"] == scene_id)
+    module = IMAGE_MODULES[scene.get("image_model", "qwen-image")]
     pdir = proj_dir(project["slug"])
     output = pdir / "media" / f"gen-{scene_id}.png"
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -5063,16 +5109,21 @@ def run_qwen_image_job(scene_id, project):
     try:
         refs = scene_all_references(scene, project)
         paths = [str(p) for ref in refs for p in ref.get("paths", [])]
-        request_file.write_text(json.dumps({"prompt": ((scene.get("style_profile") or {}).get("prompt", "") + "\n" + scene["prompt"]).strip(), "references": paths,
+        request = {"prompt": ((scene.get("style_profile") or {}).get("prompt", "") + "\n" + scene["prompt"]).strip(), "references": paths,
             "width": scene["params"]["width"], "height": scene["params"]["height"],
-            "seed": scene["params"].get("seed", 42), "output": str(output)}))
+            "seed": scene["params"].get("seed", 42), "output": str(output)}
+        request_file.write_text(json.dumps(request))
+        command = [str(qwen_image.PYTHON), str(ROOT / "qwen_image.py"), str(request_file)]
+        options = {}
+        if module is h3_image:
+            command = h3_image.command(request)
+            options = {"cwd": h3_image.HOME, "env": h3_image.environment()}
         with output.with_suffix(".log").open("w") as log:
-            scene_proc = subprocess.Popen([str(qwen_image.PYTHON), str(ROOT / "qwen_image.py"), str(request_file)],
-                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            scene_proc = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, **options)
             code = scene_proc.wait()
         if code or not output.is_file():
             detail = output.with_suffix(".log").read_text()[-1800:]
-            raise RuntimeError("Qwen image failed: " + detail)
+            raise RuntimeError("Image generation failed: " + detail)
         with lock:
             latest = load_project_slug(project["slug"])
             stored = next(s for s in latest["scenes"] if s["id"] == scene_id)
@@ -5083,7 +5134,7 @@ def run_qwen_image_job(scene_id, project):
             media.update({"src": str(output.relative_to(pdir)), "kind": "image", "status": "ready",
                 "duration": 0, "hasAudio": False, "w": stored["params"]["width"], "h": stored["params"]["height"],
                 "thumb": f"/media/gen-{scene_id}.png"})
-            media["generation"] = {"model": qwen_image.MODEL_ID, "prompt": stored["prompt"], "type": "image", "params": stored["params"]}
+            media["generation"] = {"model": module.MODEL_ID, "prompt": stored["prompt"], "type": "image", "params": stored["params"]}
             stored.update({"status": "ready", "error": None, "mediaId": media["id"], "media": media_url(media)})
             save_project(latest)
     except Exception as exc:
@@ -5131,8 +5182,8 @@ def run_job(scene_id, project):
 
     if music_scene:
         return run_music_job(scene_id, project)
-    if scene.get("generation_type") == "image" and scene.get("image_model") == "qwen-image":
-        return run_qwen_image_job(scene_id, project)
+    if scene.get("generation_type") == "image" and scene.get("image_model") in IMAGE_MODULES:
+        return run_dedicated_image_job(scene_id, project)
 
     pdir = proj_dir(project["slug"])
     pdir.mkdir(parents=True, exist_ok=True)
@@ -5276,7 +5327,7 @@ def run_job(scene_id, project):
         if is_image:
             frames = sorted(frames_dir.glob("frame-*.ppm"))
             if not frames:
-                raise RuntimeError("H3 finished without writing the five experimental image frames")
+                raise RuntimeError("H3 finished without writing the image frames")
             chosen = frames[len(frames) // 2]
             converted = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(chosen),
                                         "-frames:v", "1", str(out)], capture_output=True, text=True)
@@ -5339,7 +5390,7 @@ def run_job(scene_id, project):
                 m["generation"] = {"prompt": scene.get("prompt", ""), "params": dict(scene.get("params") or {}),
                                    "prompt_skill_id": scene.get("prompt_skill_id"),
                                    "type": scene.get("generation_type", "video"),
-                                   "frame_strategy": "middle_of_5" if is_image else None}
+                                   "frame_strategy": "middle_frame" if is_image else None}
                 m["status"] = "ready"
             if fastvideo_job:
                 m.setdefault("generation", {}).update({"backend":"fastvideo", "runtime":fastvideo_result,
@@ -5498,7 +5549,7 @@ def enqueue(scene_id, project):
                         "generation": {"prompt": scene.get("prompt", ""), "params": dict(scene.get("params") or {}),
                                        "prompt_skill_id": scene.get("prompt_skill_id"),
                                        "type": scene.get("generation_type", "video"),
-                                       "frame_strategy": "middle_of_5" if scene.get("generation_type") == "image" else None},
+                                       "frame_strategy": "middle_frame" if scene.get("generation_type") == "image" and scene.get("image_model", "h3") == "h3" else None},
                     })
                 save_project(project)
         if active_job is None:
@@ -6006,6 +6057,8 @@ class Handler(BaseHTTPRequestHandler):
                     "can_undo": bool(undo_stacks.get(proj.get("slug"), [])),
                     "music": yue_music_state(),
                     "qwen_image": qwen_image.state(),
+                    "h3_image": h3_image.state(),
+                    "image_model": active_image_model(),
                 }
                 return self._json(out)
         if p == "/api/prompt/templates":
@@ -6104,10 +6157,12 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/models/install":
             b = self._body()
             component = str(b.get("component") or "")
-            if component not in ("h3", "h3mlx", "formatter", "runtime", "yue", "qwen-image", "fastvideo"):
+            if component not in ("h3", "h3mlx", "formatter", "runtime", "yue", "qwen-image", "fastvideo", "h3-image"):
                 return self._json({"error": "unknown model component"}, 400)
             if component in ("h3", "h3mlx", "fastvideo") and not b.get("accepted_license"):
                 return self._json({"error": "Accept the MiniMax H3 license before downloading."}, 400)
+            if component == "h3-image" and not b.get("accepted_license"):
+                return self._json({"error":"Accept the MiniMax H3 Image license before downloading."}, 400)
             if component == "qwen-image" and not b.get("accepted_license"):
                 return self._json({"error": "Accept the Qwen Research License before downloading."}, 400)
             with model_install_lock:
@@ -6639,16 +6694,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error":"FastVideo can’t use an opening frame. Switch to H3."}, 400)
                 if model_installs.get("fastvideo", {}).get("status") == "running":
                     return self._json({"error":"Wait for FastVideo installation to finish."}, 400)
-            image_model = str(b.get("image_model") or "h3")
-            if generation_type == "image" and image_model not in ("h3", "qwen-image"):
+            image_model = str(b.get("image_model") or active_image_model())
+            if generation_type == "image" and image_model != "h3" and image_model not in IMAGE_MODULES:
                 return self._json({"error": "Unknown image model"}, 400)
-            if generation_type == "image" and image_model == "qwen-image":
+            if generation_type == "image" and image_model in IMAGE_MODULES:
                 if b.get("source_media_id") or b.get("chain"):
-                    return self._json({"error": "For Qwen image, add a still-image reference instead of video continuation."}, 400)
-                if not qwen_image.state()["ready"]:
-                    return self._json({"error": "Install Qwen-Image-2.1-Turbo in Settings first."}, 400)
+                    return self._json({"error": "Add a still-image reference instead of video continuation."}, 400)
+                if model_installs.get(image_model, {}).get("status") == "running" or not IMAGE_MODULES[image_model].state()["ready"]:
+                    return self._json({"error": "Install the selected image model in Settings first."}, 400)
                 if any(item.get("kind") in ("video_reference", "audio_reference") for item in selected_refs):
-                    return self._json({"error": "Qwen image accepts image references only."}, 400)
+                    return self._json({"error": "This model accepts image references only."}, 400)
             if generation_type == "music" and (char_ids or reference_media_ids or b.get("source_media_id")):
                 # YuE 2 has no reference-audio or image argument; saying so here
                 # beats queueing a song that silently ignores the artist's work.
@@ -6673,7 +6728,7 @@ class Handler(BaseHTTPRequestHandler):
                  "character_ids": char_ids, "character_reference_ids": character_reference_ids, "reference_media_ids": reference_media_ids,
                  "params": params, "guide_answers": dict(b.get("guide_answers") or {}),
                  "template_id": b.get("template_id"), "generation_type": generation_type,
-                 "image_model": str(b.get("image_model") or "h3"),
+                 "image_model": str(b.get("image_model") or active_image_model()),
                  "prompt_skill_id": b.get("prompt_skill_id"),
                  "skill_customization": str(b.get("skill_customization") or "")[:500],
                  "style_profile": dict(proj.get("style_profile") or {}) if use_project_style else {},

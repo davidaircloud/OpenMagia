@@ -1286,9 +1286,9 @@ function renderMedia() {
     grid.appendChild(fd);
   }
   if (!items.length && !folders.length) {
-    const e = div('empty');
-    e.textContent = q ? 'No media matches your search.' : (mediaFolder ? '' : 'No media yet \u2014 import a clip or generate one.');
-    if (!q && mediaFolder) return;
+    const e = div('mediaEmpty');
+    if(q)e.textContent='No media matches your search.';
+    else e.innerHTML='<span class="mediaEmptyGlyph" aria-hidden="true">✦</span><strong>'+(mediaFolder?'This folder is empty':'Start with some media')+'</strong><p>'+(mediaFolder?'Drop media here to keep it together.':'Import or generate an image, video, or song.')+'</p>';
     grid.appendChild(e); return;
   }
   for (const m of items) {
@@ -2149,9 +2149,11 @@ function renderComposerPicker() {
     $('#composerPickerTitle').textContent = 'Models';
     syncVideoModelCards();
     $('#composerPickerSubtitle').style.display = 'none';
-    for (const model of MODEL_CATALOG.filter(m => (m.name + ' ' + m.type + ' ' + m.detail).toLowerCase().includes(q))) {
-      const b = document.createElement('button'); b.className = 'pickerRow' + (selectedModel === model.id ? ' on' : ''); b.disabled = !model.available;
-      b.innerHTML = '<span class="pickerIcon">' + (model.type === 'Video' ? '▶' : '♫') + '</span><span><strong>' + esc(model.name) + '</strong><small>' + esc(model.type + ' · ' + model.detail) + '</small></span><em>' + (selectedModel === model.id ? 'Selected' : (model.available ? 'Select' : 'Install in settings')) + '</em>';
+    const models=$('#genType').value==='image'?imageModelCards():MODEL_CATALOG.filter(m=>m.type==='Video');
+    const active=$('#genType').value==='image'?currentImageModel():selectedModel;
+    for (const model of models.filter(m => (m.name + ' ' + m.type + ' ' + m.detail).toLowerCase().includes(q))) {
+      const b = document.createElement('button'); b.className = 'pickerRow' + (active === model.id && model.available ? ' on' : ''); b.disabled = !model.available;
+      b.innerHTML = '<span class="pickerIcon">' + (model.type === 'Video' ? '▶' : '▣') + '</span><span><strong>' + esc(model.name) + '</strong><small>' + esc(model.type + ' · ' + model.detail) + '</small></span><em>' + (!model.available ? 'Install in settings' : active === model.id ? 'Selected' : 'Select') + '</em>';
       b.addEventListener('click', () => { selectedPickerItem = model; renderPickerDetail(); }); wrap.appendChild(b);
     }
     return;
@@ -2247,7 +2249,7 @@ function renderPickerDetail() {
   const sourceGenerating = sourceMode && ['queued','running'].includes(item.status);
   const sourcePreview = sourceMode ? '<div class="sourceDetailPreview">' + (sourceGenerating ? '<span class="generationPending"><span></span><b>Generating media</b><small>The last frame will be used when it is ready</small></span>' : item.kind === 'image' ? '<img src="' + esc(mediaUrl(item)) + '" alt="">' : '<video src="' + esc(mediaUrl(item)) + '" muted controls preload="metadata"' + (item.thumb ? ' poster="' + esc(mediaPathUrl(item.thumb)) + '"' : '') + '></video>') + '</div>' : '';
   box.innerHTML = sourcePreview + '<span class="scopeLabel">' + (castMode ? 'SCENE CAST' : sourceMode ? 'OPENING REFERENCE' : modelMode ? 'MODEL DETAILS' : styleMode ? 'PERSISTENT PROJECT STYLE' : 'SCENE PROMPT SKILL') + '</span><h3>' + esc(title) + '</h3><p>' + esc(sourceGenerating ? 'Continue directly from this generation. OpenMagia will take its last frame when ready and locally refine the next prompt for visual continuity.' : summary) + '</p><div class="pickerPreview">' + esc(body) + '</div>' + (sourceMode && item.kind !== 'image' && !sourceGenerating ? '<div class="frameChoice"><button data-frame="first">First frame</button><button class="on" data-frame="last">Last frame</button></div>' : '') + (steps.length ? '<ul>' + steps.map(s => '<li>' + esc(s) + '</li>').join('') + '</ul>' : '') + '<div class="pickerDetailActions"><button class="btn primary" id="pickerApply"' + (modelMode && !item.available ? ' disabled' : '') + '>' + (castMode ? (selChars.has(item.id) ? 'Remove from scene' : 'Add to scene') : sourceMode ? (sourceGenerating ? 'Continue from this generating media' : 'Use as opening frame') : modelMode ? (item.available ? 'Use this model' : 'Coming soon') : styleMode ? 'Apply as project style' : 'Add to scene prompt') + '</button></div>';
-  if(modelMode)box.innerHTML='<h3>'+esc(item.name)+'</h3><p>'+esc(item.detail)+'</p><div class="pickerDetailActions"><button class="btn primary" id="pickerApply"'+(!item.available?' disabled':'')+'>'+(item.type==='Video'?'Use for video':'Use for music')+'</button></div>';
+  if(modelMode)box.innerHTML='<h3>'+esc(item.name)+'</h3><p>'+esc(item.detail)+'</p><div class="pickerDetailActions"><button class="btn primary" id="pickerApply"'+(!item.available?' disabled':'')+'>'+(item.type==='Image'?'Use for images':'Use for video')+'</button></div>';
   $$('.frameChoice button', box).forEach(b => b.addEventListener('click', () => { pendingSourceFrame = b.dataset.frame; $$('.frameChoice button', box).forEach(x => x.classList.toggle('on', x === b)); }));
   $('#pickerApply').addEventListener('click', async() => {
     if (castMode) {
@@ -2259,7 +2261,7 @@ function renderPickerDetail() {
       renderGenerate(); closeComposerPicker();
     }
     else if (sourceMode) { sourceSelection = { mediaId:item.id, frame:pendingSourceFrame, name:item.name }; renderSourceContext(); closeComposerPicker(); }
-    else if (modelMode) { try{if(item.backend)await api('/api/models/select',{method:'POST',body:{kind:'h3_backend',model_id:item.backend,role:'video_generation'}});else if(item.id==='music')$('#genType').value='music';await refresh();applyGenerationType();closeComposerPicker();}catch(error){toast(error.message,'err');} }
+    else if (modelMode) { try{if(item.type==='Image')await selectImageBackend(item.id);else if(item.backend)await api('/api/models/select',{method:'POST',body:{kind:'h3_backend',model_id:item.backend,role:'video_generation'}});else if(item.id==='music')$('#genType').value='music';await refresh();applyGenerationType();closeComposerPicker();}catch(error){toast(error.message,'err');} }
     else if (styleMode) applyProjectStyle(item);
     else if(composerPickerMode==='music-skills'){if(musicSkillId!==item.id)musicSkillCustomization='';musicSkillId=item.id;renderMusicSkills();compileMusicPreview(true);closeComposerPicker();$('#musicPrompt').focus();}
     else { activePromptSkill = item; renderActivePromptSkill(); closeComposerPicker(); $('#genPrompt').focus(); }
@@ -2647,16 +2649,26 @@ function renderGenerate() {
   const aspect=$('#genAspect');if(aspect)aspect.value=canvasAspect(state.canvas);
 }
 
+function currentImageModel(){return engine?.image_model||'h3';}
+function imageModelCards(){
+  return [
+    {id:'h3',name:'Default',type:'Image',detail:'Still images using the native H3 engine',available:!!engine?.video_backends?.find(item=>item.id==='h3-metal')?.ready},
+    {id:'h3-image',name:'MiniMax H3 Images',type:'Image',detail:'Text to image and image editing · up to 4K',available:!!engine?.h3_image?.ready},
+    {id:'qwen-image',name:'Qwen-Image-2.1-Turbo',type:'Image',detail:'Text to image and image editing',available:!!engine?.qwen_image?.ready}
+  ];
+}
+
 function syncVideoModelCards(){
   const entries=[
-    {id:'h3',backend:'h3-metal',name:'MiniMax H3',type:'Video',detail:'h3.c · Text, image references and opening frames'},
+    {id:'h3',backend:'h3-metal',name:'Default',type:'Video',detail:'h3.c · Text, image references and opening frames'},
     {id:'h3mlx',backend:'h3mlx',name:'H3MLX',type:'Video',detail:'Text, image references and opening frames'},
     {id:'fastvideo',backend:'fastvideo',name:'FastVideo',type:'Video',detail:'Text and image references · 8 passes · 5–15 seconds'}
   ];
   for(const entry of entries){const ready=(engine&&engine.video_backends||[]).find(item=>item.id===entry.backend);entry.available=ready?!!ready.ready:!!(engine&&engine.h3_bin_ok&&(entry.id==='h3'||entry.backend===engine.h3_backend));const current=MODEL_CATALOG.find(item=>item.id===entry.id);if(current)Object.assign(current,entry);else MODEL_CATALOG.push(entry);}
   selectedModel=(engine&&engine.h3_backend)==='h3-metal'?'h3':engine&&engine.h3_backend||'h3';
   const active=MODEL_CATALOG.find(item=>item.id===selectedModel);
-  $('#modelPickerBtn').textContent='▣ Models · '+(active?active.name:'H3');
+  const model=$('#genType').value==='image'?imageModelCards().find(item=>item.id===currentImageModel()):active;
+  $('#modelPickerBtn').textContent='▣ Models · '+(model?.name||'Default');
 }
 function syncMusicModelCard(){const runtime=musicRuntime(),entry=(typeof MODEL_CATALOG!=='undefined'?MODEL_CATALOG:[]).find(item=>item.id==='music');if(!entry)return;
   entry.available=musicReady();
@@ -2679,6 +2691,13 @@ function renderModelCapability(){
   box.appendChild(change);
 }
 
+async function selectImageBackend(modelId){
+  await api('/api/models/select',{method:'POST',body:{kind:'image_backend',model_id:modelId,role:'image_generation'}});
+  if(engine)engine.image_model=modelId;
+  applyGenerationType();
+  await refresh(true);
+}
+
 function applyGenerationType() {
   syncVideoModelCards();
   syncMusicModelCard();
@@ -2688,17 +2707,16 @@ function applyGenerationType() {
   button.closest('.generateFooter').hidden=type==='storyboard';
   if(!select.value)select.value='video';
   const isVideo=type==='video',isImage=type==='image',isStoryboard=type==='storyboard',isMusic=type==='music';
-  $('#imageModelRow').hidden=!isImage;
-  const qwenImage=isImage&&$('#imageModel').value==='qwen-image';
+  const dedicatedImage=isImage&&currentImageModel()!=='h3';
+  const h3Image=isImage&&currentImageModel()==='h3-image';
   const fastvideo=isVideo&&engine&&engine.h3_backend==='fastvideo';
-  ['genQuality','genSteps'].forEach(id=>{$('#'+id).closest('.field').hidden=qwenImage||fastvideo;});
+  ['genQuality','genSteps'].forEach(id=>{$('#'+id).closest('.field').hidden=dedicatedImage||fastvideo;});
   $('#genFrames').min=fastvideo?'120':'8';
   if(fastvideo)$('#genSteps').value=8;
   renderModelCapability();
-  $('#modelPickerBtn').hidden=isImage;
   const keepResolution=$('#genResolution').value;
-  $('#genResolution').innerHTML=qwenImage?'<option value="native">1024 px</option><option value="preview">512 px · Preview</option>':'<option value="native">Native 768p</option><option value="preview">Preview</option>';
-  if(keepResolution)$('#genResolution').value=keepResolution;
+  $('#genResolution').innerHTML=h3Image?'<option value="native">1K</option><option value="2k">2K</option><option value="4k">4K</option><option value="preview">512 px · Preview</option>':dedicatedImage?'<option value="native">1024 px</option><option value="preview">512 px · Preview</option>':'<option value="native">Native 768p</option><option value="preview">Preview</option>';
+  if([...$('#genResolution').options].some(option=>option.value===keepResolution))$('#genResolution').value=keepResolution;
 
   const musicBox=$('#musicGenerationControls');const musicOk=isMusic&&musicReady();
   controls.hidden=!(isVideo||isImage);if(musicBox)musicBox.hidden=!isMusic;
@@ -2813,6 +2831,10 @@ function applyDurationSeconds(seconds) {
 function renderSourceContext() {
   renderModelCapability();
   const b = $('#sourcePickerBtn'); if (!b) return;
+  if($('#genType').value==='image'&&currentImageModel()!=='h3'){
+    $('#composerMode').textContent=selectedReferenceCount()?'Image edit':'Text to image';
+    return;
+  }
   if (!sourceSelection) { b.textContent = '＋ Continue frame from media'; b.classList.remove('on'); $('#sourceClearBtn').classList.remove('on'); b.title = 'Choose a frame from a scene, video, or image'; const refs = selectedReferenceCount(); $('#composerMode').textContent = refs && engine && engine.ref2va ? 'Ref2VA' : 'T2VA'; return; }
   b.textContent = sourceSelection.name + ' · ' + (sourceSelection.frame === 'first' ? 'First frame' : sourceSelection.frame === 'last' ? 'Last frame' : 'Image');
   b.classList.add('on'); $('#sourceClearBtn').classList.add('on'); b.title = 'Change opening reference';
@@ -2856,7 +2878,13 @@ async function generate() {
   const dimensions = native
     ? (landscape ? [1344, 768] : portrait ? [768, 1344] : [768, 768])
     : (landscape ? [896, 512] : portrait ? [512, 896] : [512, 512]);
-  if(generationType==='image'&&$('#imageModel').value==='qwen-image'){
+  if(generationType==='image'&&currentImageModel()==='h3-image'){
+    const edge=({preview:512,native:1024,'2k':2048,'4k':4096})[$('#genResolution').value]||1024;
+    const short=Math.round(edge*9/16/32)*32;
+    dimensions[0]=portrait?short:edge;
+    dimensions[1]=landscape?short:edge;
+  }
+  if(generationType==='image'&&currentImageModel()==='qwen-image'){
     const side=native?1024:512;
     dimensions[0]=landscape?Math.round(side*16/9/32)*32:side;
     dimensions[1]=portrait?Math.round(side*16/9/32)*32:side;
@@ -2872,7 +2900,7 @@ async function generate() {
     reference: { steps: 50, layers: 50, reuse: 1 }
   }[$('#genQuality').value] || { steps: 30, layers: 50, reuse: 1 };
   const params = { width: dimensions[0], height: dimensions[1],
-    frames: generationType==='image'?5:+$('#genFrames').value, steps: fastvideo&&generationType==='video'?8:clamp(+$('#genSteps').value || quality.steps, 1, h3mlx?30:60), layers: quality.layers,
+    frames: generationType==='image'?22:+$('#genFrames').value, steps: fastvideo&&generationType==='video'?8:clamp(+$('#genSteps').value || quality.steps, 1, h3mlx?30:60), layers: quality.layers,
     reuse: quality.reuse, seed: +$('#genSeed').value || 42,
     quality: $('#genQuality').value, audio_mode: $('#genAudioMode').value };
   // persist the style, then create + run the scene. character_ids is sent
@@ -2898,7 +2926,7 @@ async function generate() {
     if(generationType==='image'&&selectedReferenceKinds().audio.length)throw new Error('Audio references are supported for H3 video generation only. Remove the audio reference or switch to Video.');
     let generationPrompt = prompt;
     let refinementResult = null;
-    if ((generationType!=='image' || $('#imageModel').value!=='qwen-image') && (generationType==='image' || sourceSelection || activePromptSkill)) {
+    if ((generationType!=='image' || currentImageModel()==='h3') && (generationType==='image' || sourceSelection || activePromptSkill)) {
       const formatContext=singleSceneFormatContext();
       toast(generationType==='image'?'Composing the still-image prompt locally…':sourceSelection ? 'Refining frame continuity locally…' : 'Adapting the OpenMagia skill for H3 locally…', 'ok');
       const refined = await api('/api/prompt/format', { method:'POST', body:{ idea:prompt, style:activeStylePrompt, frames:params.frames,
@@ -2909,7 +2937,7 @@ async function generate() {
       refinementResult = refined;
     }
     await api('/api/project', { method: 'POST', body: { style_profile: styleProfile, canvas: { width: dimensions[0], height: dimensions[1] } } });
-    const s = await api('/api/scenes', { method: 'POST', body: { prompt:generationPrompt, original_prompt:prompt, refined_prompt:refinementResult?refinementResult.expanded_idea:prompt, skill_compilation:refinementResult&&refinementResult.skill_compilation, generation_type:generationType, image_model:$('#imageModel').value, use_project_style:useProjectStyle, character_ids: Array.from(selChars), character_reference_ids:characterReferencePayload(), reference_media_ids:Array.from(selRefs), params, chain,
+    const s = await api('/api/scenes', { method: 'POST', body: { prompt:generationPrompt, original_prompt:prompt, refined_prompt:refinementResult?refinementResult.expanded_idea:prompt, skill_compilation:refinementResult&&refinementResult.skill_compilation, generation_type:generationType, image_model:currentImageModel(), use_project_style:useProjectStyle, character_ids: Array.from(selChars), character_reference_ids:characterReferencePayload(), reference_media_ids:Array.from(selRefs), params, chain,
       template_id: selectedTemplate && selectedTemplate.id, prompt_skill_id: activePromptSkill && activePromptSkill.id, guide_answers: skillAnswers,
       source_media_id: sourceSelection && sourceSelection.mediaId, source_frame: sourceSelection && sourceSelection.frame } });
     await api('/api/scenes/' + s.id + '/generate', { method: 'POST' });
@@ -4126,10 +4154,10 @@ function setHubView(view) {
   if (view === 'settings') renderSettings();
 }
 
-function modelSettingsFingerprint(value){const installs=value.model_installs||{};return JSON.stringify([(value.fastvideo||{}).ready,value.h3_backend,(value.qwen_image||{}).ready,value.h3_bin_ok,value.fl2va,value.ref2va,value.formatter,value.ffmpeg,Object.entries(installs).sort(([a],[b])=>a.localeCompare(b)).map(([id,job])=>[id,job?.status||''])]);}
+function modelSettingsFingerprint(value){const installs=value.model_installs||{};return JSON.stringify([(value.fastvideo||{}).ready,value.h3_backend,value.image_model,value.h3_image?.ready,(value.qwen_image||{}).ready,value.h3_bin_ok,value.fl2va,value.ref2va,value.formatter,value.ffmpeg,Object.entries(installs).sort(([a],[b])=>a.localeCompare(b)).map(([id,job])=>[id,job?.status||''])]);}
 function updateModelInstallProgress(){
   const installs=engine.model_installs||{};
-  for(const [component,verb] of [['h3','Downloading'],['h3mlx','Installing'],['fastvideo','Installing'],['formatter','Installing'],['runtime','Installing'],['yue','Installing'],['qwen-image','Installing']]){
+  for(const [component,verb] of [['h3','Downloading'],['h3mlx','Installing'],['fastvideo','Installing'],['formatter','Installing'],['runtime','Installing'],['yue','Installing'],['qwen-image','Installing'],['h3-image','Installing']]){
     const job=installs[component]||{};
     if(job.status!=='running')continue;
     const label=verb+'…'+(Number.isFinite(job.progress)?' '+job.progress+'%':'');
@@ -4152,6 +4180,10 @@ function openModelLicense(item){
   const music=item.media==='music',image=item.media==='image';
   $('#modelLicenseSubtitle').textContent=image?'Review Qwen Image terms before downloading.':music?'Review YuE 2 model terms before downloading.':item.id==='h3mlx'?'Review the experimental engine terms before installation.':'Review and accept the MiniMax H3 terms before the download begins.';
   $('#modelLicenseBody').innerHTML=image?'<div class="licenseReview"><p>Qwen Image uses the Qwen Research License for noncommercial evaluation. Commercial use requires a separate license. The model and isolated runtime stay in OpenMagia’s managed folder on this disk.</p><a class="btn ghost" href="https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE" target="_blank" rel="noopener">Read the complete license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the Qwen Image license.</span></label></div>':music?'<div class="licenseReview"><p>YuE 2 code is Apache-2.0. Its model weights are CC BY-NC 4.0 and download to this user’s Hugging Face cache; the runtime stays in the ignored <code>addons/yue</code> folder.</p><a class="btn ghost" href="https://github.com/multimodal-art-projection/YuE/blob/main/MODEL_LICENSE" target="_blank" rel="noopener">Read the model license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the YuE 2 model license.</span></label></div>':'<div class="licenseReview"><p>'+(item.id==='h3mlx'?'H3MLX is an experimental MIT-licensed engine and reuses your existing MiniMax H3 weights. Its complete managed engine is stored in <code>addons/h3mlx</code>.':'This backend uses MiniMax H3 weights and is governed by the MiniMax H3 Community License. OpenMagia will download the backend into this computer’s managed models folder.')+'</p><a class="btn ghost" href="'+(item.id==='h3mlx'?'https://github.com/robzombai/h3mlx/blob/master/LICENSE':'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE')+'" target="_blank" rel="noopener">Read the complete license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the applicable license.</span></label></div>';
+  if(item.id==='h3-image'){
+    $('#modelLicenseSubtitle').textContent='Review the MiniMax H3 Image Community License.';
+    $('#modelLicenseBody').innerHTML='<div class="licenseReview"><p>Downloads about 50 GB of INT8 weights and a separate MLX runtime for Apple Silicon.</p><a class="btn ghost" href="https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE" target="_blank" rel="noopener">Read the model license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the model license.</span></label></div>';
+  }
   if(item.id==='fastvideo'){
     $('#modelLicenseSubtitle').textContent='Review FastVideo and the distilled MiniMax H3 model terms.';
     $('#modelLicenseBody').innerHTML='<div class="licenseReview"><p>FastVideo code is Apache-2.0. FastH3 weights retain the MiniMax H3 Community License. This optional module installs separate Trim and Omni checkpoints and an isolated MLX runtime (about 170 GB including conversion sources). It supports text and image references; exact opening-frame anchors are unavailable. Generation stays local.</p><a class="btn ghost" href="https://github.com/hao-ai-lab/FastVideo/blob/main/LICENSE" target="_blank" rel="noopener">FastVideo license ↗</a><a class="btn ghost" href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE" target="_blank" rel="noopener">MiniMax H3 model license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the applicable licenses.</span></label></div>';
@@ -4167,14 +4199,27 @@ async function openModelUninstall(installationId,knownManagement=null){
   modelUninstallState={installationId,management};
   $('#modelUninstallTitle').textContent='Uninstall '+(installation.name||'model');
   $('#modelUninstallSubtitle').textContent='Remove this model and its managed files from this computer.';
-  const roleOf=item=>item.backend_id==='qwen-image'?'image':item.backend_id==='yue2'?'music':item.backend_id==='qwen2.5-7b'?'refinement':'video';
+  const roleOf=item=>['qwen-image','h3-image'].includes(item.backend_id)?'image':item.backend_id==='yue2'?'music':item.backend_id==='qwen2.5-7b'?'refinement':'video';
   const alternatives=(management.installations||[]).filter(item=>item.id!==installationId&&item.available&&roleOf(item)===roleOf(installation));
   const installedChoices=alternatives.map(item=>'<div class="replacementRow"><span><b>'+esc(item.name)+'</b><small>'+esc(item.path)+'</small></span><button class="btn ghost" data-use-replacement="'+esc(item.id)+'">Use instead</button></div>').join('');
-  const medium=installation.backend_id==='qwen-image'?'Image':installation.backend_id==='yue2'?'Music':installation.backend_id==='qwen2.5-7b'?'Prompt refinement':'Video';
+  const medium=roleOf(installation)==='image'?'Image':installation.backend_id==='yue2'?'Music':installation.backend_id==='qwen2.5-7b'?'Prompt refinement':'Video';
   $('#modelUninstallBody').innerHTML='<div class="uninstallModelSummary"><b>'+esc(installation.name)+'</b><span>'+esc(installation.path)+'</span></div>'+(installation.active?'<div class="uninstallNotice"><strong>'+(installedChoices?'Choose another '+medium.toLowerCase()+' model first':medium+' generation will be unavailable')+'</strong><p>'+(installedChoices?'Switch below, then remove this installation.':'You can still edit projects and use existing media. Reinstall the model whenever you want to generate again.')+'</p></div>':'')+(installedChoices?'<section class="replacementSection"><h3>Other installed models</h3>'+installedChoices+'</section>':'');
   const confirm=$('#modelUninstallConfirm');confirm.disabled=false;confirm.textContent='Uninstall and remove files';
-  $$('[data-use-replacement]',$('#modelUninstallBody')).forEach(button=>button.addEventListener('click',async()=>{const replacement=alternatives.find(item=>item.id===button.dataset.useReplacement);if(!replacement)return;button.disabled=true;try{await api('/api/models/select',{method:'POST',body:{kind:'h3_backend',model_id:replacement.backend_id,role:'video_generation'}});toast('Using '+replacement.name,'ok');await refresh();await openModelUninstall(installationId);renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}}));
+  $$('[data-use-replacement]',$('#modelUninstallBody')).forEach(button=>button.addEventListener('click',async()=>{const replacement=alternatives.find(item=>item.id===button.dataset.useReplacement);if(!replacement)return;button.disabled=true;try{await api('/api/models/select',{method:'POST',body:{kind:roleOf(replacement)==='image'?'image_backend':'h3_backend',model_id:replacement.backend_id,role:roleOf(replacement)==='image'?'image_generation':'video_generation'}});toast('Using '+replacement.name,'ok');await refresh();await openModelUninstall(installationId);renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}}));
   const sheet=$('#modelUninstallSheet');sheet.classList.add('on');sheet.setAttribute('aria-hidden','false');$('#modelUninstallClose').focus({preventScroll:true});
+}
+
+function modelGroup(item){
+  return ({'h3-image':'image','qwen-image':'image',yue2:'music','qwen2.5-7b':'refinement'})[item.backend_id]||item.media||'video';
+}
+function modelDisplayName(item){
+  return ({'h3-metal':'Default',h3mlx:'H3MLX',fastvideo:'FastVideo'})[item.backend_id||item.id]||item.name||'Model';
+}
+function groupModels(items, groupOf, render, listClass){
+  return Object.entries({video:'Video',image:'Image',music:'Music',refinement:'Prompt refinement'}).map(([group,title])=>{
+    const models=items.filter(item=>groupOf(item)===group).sort((a,b)=>Number(['h3','h3-metal'].includes(b.backend_id))-Number(['h3','h3-metal'].includes(a.backend_id)));
+    return models.length?'<section class="modelGroup"><h3>'+title+'</h3><div class="'+listClass+'">'+models.map(render).join('')+'</div></section>':'';
+  }).join('');
 }
 
 async function renderSettings() {
@@ -4190,17 +4235,31 @@ async function renderSettings() {
   const formatterInstall=fs.kind==='ready'?'':'<div class="modelInstallRow '+fs.kind+'"><span><b>Prompt refinement</b><small>Qwen2.5 7B · 4.7 GB</small>'+installError(fi)+'</span><strong>'+fs.label+'</strong><button class="btn ghost modelInstall" data-install-model="formatter" '+(fs.disabled?'disabled':'')+'>'+fs.button+'</button></div>';
   const runtimeInstall=rs.kind==='ready'?'':'<div class="modelInstallRow '+rs.kind+'"><span><b>Generation tools</b><small>FFmpeg</small>'+installError(ri)+'</span><strong>'+rs.label+'</strong><button class="btn ghost modelInstall" data-install-model="runtime" '+(rs.disabled?'disabled':'')+'>'+rs.button+'</button></div>';
   const music=management.music||{},musicSelection=music.selection||{},musicJob=(e.model_installs||{}).yue||{};
-  const generationModels=(management.installations||[]).filter(item=>item.available||(item.backend_id==='fastvideo'&&item.present)).map(item=>{const video=!['yue2','qwen2.5-7b','qwen-image'].includes(item.backend_id),role=item.backend_id==='qwen-image'?'Image generation':item.backend_id==='yue2'?'Music generation':item.backend_id==='qwen2.5-7b'?'Prompt refinement':'Video generation',component=item.backend_id==='fastvideo'?'fastvideo':item.backend_id==='qwen-image'?'qwen-image':item.backend_id==='yue2'?'yue':item.backend_id==='qwen2.5-7b'?'formatter':item.backend_id==='h3mlx'?'h3mlx':'h3',job=(e.model_installs||{})[component]||{},updating=job.status==='running';return '<div class="managedModelRow"><span><b>'+esc(item.name||'Model')+'</b><small>'+role+(['h3mlx','fastvideo'].includes(item.backend_id)?' · Experimental':'')+'</small></span><em>'+(item.available?(item.active?'Active':'Installed'):'Download incomplete')+'</em>'+(item.managed?'<div class="managedModelActions">'+(video&&item.available&&!item.active?'<button class="btn primary" data-use-video-backend="'+esc(item.backend_id)+'">Use for video</button>':'')+'<button class="btn ghost" data-update-model="'+component+'" '+(updating?'disabled':'')+'>'+(updating?'Checking…':'Check for updates')+'</button><button class="btn ghost danger" data-uninstall-model="'+esc(item.id)+'">Uninstall</button></div>':'<small>External</small>')+'</div>';}).join('');
-  const installed=generationModels||'<p class="modelEmpty">No models are installed. Choose one from Available or Add-ons.</p>';
+  const items=(management.installations||[]).filter(item=>item.available||(['fastvideo','h3-image'].includes(item.backend_id)&&item.present));
+  if(imageModelCards()[0].available)items.push({backend_id:'h3',name:'Default',media:'image',available:true,active:currentImageModel()==='h3'});
+  const installed=groupModels(items, modelGroup, item=>{
+    const group=modelGroup(item),id=item.backend_id;
+    const component=({yue2:'yue','qwen2.5-7b':'formatter','h3-metal':'h3'})[id]||id;
+    const working=(e.model_installs||{})[component]?.status==='running';
+    const use=item.available&&!item.active&&(group==='video'||group==='image')
+      ?'<button class="btn primary" data-use-'+group+'-backend="'+esc(id)+'">Use</button>':'';
+    const manage=item.managed?'<button class="btn ghost" data-update-model="'+esc(component)+'" '+(working?'disabled':'')+'>'+(working?'Checking…':'Check for updates')+'</button><button class="btn ghost danger" data-uninstall-model="'+esc(item.id)+'">Uninstall</button>':'';
+    return '<div class="managedModelRow"><span><b>'+esc(modelDisplayName(item))+'</b></span><em>'+(working?'Downloading…':item.available?(item.active?'Active':'Installed'):'Download incomplete')+'</em><div class="managedModelActions">'+use+manage+'</div></div>';
+  },'managedModelList')||'<p class="modelEmpty">No models installed.</p>';
   const availableItems=(management.catalog||[]).filter(item=>item.compatible);
-  const available=availableItems.map(item=>{const job=(e.model_installs||{})[item.install_component]||{},running=job.status==='running',failed=job.status==='error',progress=Number.isFinite(job.progress)?' '+job.progress+'%':'';return '<div class="backendCard"><div class="backendTitle"><b>'+esc(item.name.replace(' · Metal','').replace(' · music',''))+'</b></div><p>'+esc(item.summary)+'</p><small>'+esc((item.media==='music'?'Music':item.media==='image'?'Image':'Video')+' generation · '+item.disk_gb+' GB disk')+'</small>'+(failed?'<small class="modelInstallError">'+esc(job.message||'Installation failed')+'</small>':'')+'<div class="backendActions">'+(item.installed?'<span>Installed</span>':item.requirements_met?'<button class="btn ghost" data-install-backend="'+esc(item.id)+'" data-install-component="'+esc(item.install_component)+'" '+(running?'disabled':'')+'>'+(running?'Downloading…'+progress:'Install')+'</button>':'<span>Unavailable on this computer</span>')+'</div></div>';}).join('')||'<div class="modelUnavailable"><b>No local generation models are available for this computer.</b></div>';
+  const available=groupModels(availableItems, item=>item.media, item=>{const job=(e.model_installs||{})[item.install_component]||{},running=job.status==='running',failed=job.status==='error',progress=Number.isFinite(job.progress)?' '+job.progress+'%':'';return '<div class="backendCard"><div class="backendTitle"><b>'+esc(modelDisplayName(item))+'</b></div><p>'+esc(item.summary)+'</p><small>'+esc(item.disk_gb+' GB disk')+'</small>'+(failed?'<small class="modelInstallError">'+esc(job.message||'Installation failed')+'</small>':'')+'<div class="backendActions">'+(item.installed?'<span>Installed</span>':item.requirements_met?'<button class="btn ghost" data-install-backend="'+esc(item.id)+'" data-install-component="'+esc(item.install_component)+'" '+(running?'disabled':'')+'>'+(running?'Downloading…'+progress:'Install')+'</button>':'<span>Unavailable on this computer</span>')+'</div></div>';},'backendGrid')||'<div class="modelUnavailable"><b>No local generation models are available for this computer.</b></div>';
   const legacyLoras=(management.loras||[]).map(item=>'<div class="loraRow" data-lora="'+esc(item.id)+'"><span><b>'+esc(item.name)+'</b><small>YuE 2 adapter · available in the music composer</small></span><button class="btn ghost danger" data-remove-lora>Remove file</button></div>').join('');
-    body.innerHTML = '<article class="settingsCard modelSettings"><div class="settingsCardHead"><div><h2>Models</h2><small>Manage generation and refinement models.</small></div></div><div class="modelManagerTabs" role="tablist"><button class="on" data-model-tab="installed">Installed</button><button data-model-tab="available">Available</button><button data-model-tab="addons">Add-ons</button></div><section class="modelManagerPane on" data-model-pane="installed"><div class="managedModelList">'+installed+'</div><details class="modelConnect"><summary>Connect an existing model</summary><section class="modelSelection"><div class="modelSelectionHead"><span>Models already downloaded outside OpenMagia</span><button class="btn ghost" id="detectModels">Scan</button></div><div class="modelSelectionFields"><label><select id="detectedModelSelect" class="txt" aria-label="Installed model" disabled><option>Scanning…</option></select></label><label><select id="detectedModelRole" class="txt" aria-label="Model role" disabled><option>Role</option></select></label><button class="btn primary" id="useSelectedModel" disabled>Use</button></div><div id="detectedModelMeta" class="modelSelectionMeta"></div></section></details></section><section class="modelManagerPane" data-model-pane="available"><div class="backendGrid">'+available+'</div></section><section class="modelManagerPane" data-model-pane="addons"><div class="modelInstallOptions">'+formatterInstall+runtimeInstall+'</div><div class="loraHead"><div><b>YuE 2 adapters</b><small>Add and select an adapter directly from the music composer. H3 adapters remain unavailable.</small></div></div>'+(legacyLoras?'<div class="loraList">'+legacyLoras+'</div>':'')+'</section></article>' +
+    body.innerHTML = '<article class="settingsCard modelSettings"><div class="settingsCardHead"><div><h2>Models</h2><small>Manage generation and refinement models.</small></div></div><div class="modelManagerTabs" role="tablist"><button class="on" data-model-tab="installed">Installed</button><button data-model-tab="available">Available</button><button data-model-tab="addons">Add-ons</button></div><section class="modelManagerPane on" data-model-pane="installed">'+installed+'<details class="modelConnect"><summary>Connect an existing model</summary><section class="modelSelection"><div class="modelSelectionHead"><span>Models already downloaded outside OpenMagia</span><button class="btn ghost" id="detectModels">Scan</button></div><div class="modelSelectionFields"><label><select id="detectedModelSelect" class="txt" aria-label="Installed model" disabled><option>Scanning…</option></select></label><label><select id="detectedModelRole" class="txt" aria-label="Model role" disabled><option>Role</option></select></label><button class="btn primary" id="useSelectedModel" disabled>Use</button></div><div id="detectedModelMeta" class="modelSelectionMeta"></div></section></details></section><section class="modelManagerPane" data-model-pane="available">'+available+'</section><section class="modelManagerPane" data-model-pane="addons"><div class="modelInstallOptions">'+formatterInstall+runtimeInstall+'</div><div class="loraHead"><div><b>YuE 2 adapters</b><small>Add and select an adapter directly from the music composer. H3 adapters remain unavailable.</small></div></div>'+(legacyLoras?'<div class="loraList">'+legacyLoras+'</div>':'')+'</section></article>' +
     '<article class="settingsCard aboutCard"><h2>About OpenMagia</h2><p>OpenMagia is a local-first visual workspace for composing, generating, and editing AI video.</p><div class="appVersionRow"><b>Version</b><span>'+esc(versionLabel)+'</span></div><div><b>Source code</b><a href="https://github.com/davidaircloud/OpenMagia" target="_blank" rel="noopener">GitHub repository ↗</a></div><div><b>License</b><span>AGPL-3.0-only</span></div><small>OpenMagia is free software under the GNU Affero General Public License v3.0 only and comes without warranty.</small></article>'+
     '<article class="settingsCard noticesCard"><h2>Models and open-source notices</h2><div><b>MiniMax H3</b><span>© 2026 MiniMax · Community License</span></div><div><b>Qwen2.5 7B Instruct</b><span>Apache License 2.0</span></div><div><b>YuE 2 runtime</b><span>m-a-p · Apache License 2.0</span></div><div><b>YuE 2 model weights</b><span>m-a-p · CC BY-NC 4.0</span></div><div><b>h3.c</b><span>© 2026 Salvatore Sanfilippo · MIT</span></div><div><b>Qwen Image</b><span>Qwen Research License · noncommercial evaluation</span></div><div><b>FastVideo / FastH3</b><span>Apache-2.0 code · MiniMax H3 Community License weights · optional MLX backend</span></div><div><b>H3MLX</b><span>RobZombAI · MIT · experimental optional backend</span></div><div><b>ffmpeg-skill</b><span><a href="https://github.com/kajisho5/ffmpeg-skill/tree/v0.12.0" target="_blank" rel="noopener">v0.12.0</a> · © 2026 kajisho5 · MIT · workflow inspiration</span></div><div><b>ccv Metal kernels</b><span>© 2010 Liu Liu · BSD-3-Clause</span></div><div><b>llama.cpp / ggml</b><span>© 2023–2026 ggml authors · MIT</span></div><div><b>FFmpeg</b><span>LGPL 2.1+ / optional GPL components</span></div><small>OpenMagia adapts ffmpeg-skill’s typed plan-before-render and verification ideas to its own non-destructive timeline model; no ffmpeg-skill source is bundled. Full terms remain with the linked projects and model sources.</small></article>';
   $$('[data-model-tab]',body).forEach(tab=>tab.addEventListener('click',()=>{$$('[data-model-tab]',body).forEach(x=>x.classList.toggle('on',x===tab));$$('[data-model-pane]',body).forEach(x=>x.classList.toggle('on',x.dataset.modelPane===tab.dataset.modelTab));}));
   $$('[data-install-backend]',body).forEach(button=>button.addEventListener('click',()=>{const item=(management.catalog||[]).find(entry=>entry.id===button.dataset.installBackend);if(item)openModelLicense(item);}));
   $$('[data-uninstall-model]',body).forEach(button=>button.addEventListener('click',()=>openModelUninstall(button.dataset.uninstallModel,management)));
+  $$('[data-use-image-backend]',body).forEach(button=>button.addEventListener('click',async()=>{
+    button.disabled=true;
+    try{await selectImageBackend(button.dataset.useImageBackend);renderSettings();}
+    catch(error){button.disabled=false;toast(error.message,'err');}
+  }));
   $$('[data-use-video-backend]',body).forEach(button=>button.addEventListener('click',async()=>{button.disabled=true;try{await api('/api/models/select',{method:'POST',body:{kind:'h3_backend',model_id:button.dataset.useVideoBackend,role:'video_generation'}});toast('Video backend activated','ok');await refresh(true);renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}}));
   $$('[data-update-model]',body).forEach(button=>button.addEventListener('click',async()=>{const component=button.dataset.updateModel;button.disabled=true;try{pendingModelUpdateNotices.add(component);await api('/api/models/install',{method:'POST',body:{component,accepted_license:true,update:true}});toast('Checking for updates…','ok');await refresh(true);renderSettings();}catch(error){pendingModelUpdateNotices.delete(component);button.disabled=false;toast(error.message,'err');}}));
   $$('.loraRow',body).forEach(row=>{const id=row.dataset.lora;$('[data-remove-lora]',row).addEventListener('click',async()=>{if(!confirm('Remove this inactive LoRA file from OpenMagia?'))return;try{await api('/api/models/loras/'+id,{method:'DELETE'});toast('LoRA file removed','ok');renderSettings();}catch(error){toast(error.message,'err');}});});
@@ -4753,5 +4812,3 @@ function init() {
   window.addEventListener('pagehide',()=>{clearTimeout(refreshTimer);refreshTimer=0;releaseMediaDecoders();});
 }
 init();
-
-$('#imageModel').addEventListener('change',applyGenerationType);

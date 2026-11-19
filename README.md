@@ -153,3 +153,17 @@ The Character Creator approach was inspired by [PoopMan333's H3 Character Sheet 
 ## License
 
 Copyright © 2026 David Vera. OpenMagia is released under the [GNU Affero General Public License v3.0 only](LICENSE). Modified network-accessible versions must make their corresponding source available under the same license. Third-party components retain their own licenses.
+
+### MiniMax H3 Image (Apple Silicon)
+
+Install **MiniMax H3 Images** under **Settings → Models → Available** after
+reviewing the [model license](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE).
+Allow roughly 52 GB of disk space. The module uses the [H3 Image MLX runtime](https://github.com/Anionex/h3-image-mlx)
+and its documented INT8 model pack in `addons/h3-image`.
+
+Choose **Use for images** after installation, or switch models in **Generate →
+Image**. The selection is saved independently of the video engine. H3 Image
+supports fixed six-step text generation and image editing with up to nine
+ordered still-image references in OpenMagia. Refer to them as `<Picture 1>`,
+`<Picture 2>`, and so on. Choose an aspect ratio, seed and output preset
+from 512 px preview through 4096 px on the longest edge.

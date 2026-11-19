@@ -40,10 +40,10 @@ class QwenImageTests(unittest.TestCase):
         self.assertEqual(params,server.clamp_generation_params(params,'image'))
 
     def test_failed_qwen_job_marks_media_and_releases_queue(self):
-        project={'slug':'test','scenes':[{'id':'q','prompt':'test','params':{'width':512,'height':512}}], 'media':[{'scene_id':'q'}]}
+        project={'slug':'test','scenes':[{'id':'q','image_model':'qwen-image','prompt':'test','params':{'width':512,'height':512}}], 'media':[{'scene_id':'q'}]}
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(server,'proj_dir',return_value=Path(temp)), mock.patch.object(server,'scene_all_references',side_effect=ValueError('missing image')), mock.patch.object(server,'load_project_slug',return_value=project), mock.patch.object(server,'save_project'), mock.patch.object(server,'pump_queue') as pump:
             server.active_job='q'
-            server.run_qwen_image_job('q',project)
+            server.run_dedicated_image_job('q',project)
             self.assertIsNone(server.active_job)
             self.assertEqual(project['media'][0]['status'],'error')
             self.assertIn('missing image',project['scenes'][0]['error'])
