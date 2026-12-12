@@ -161,12 +161,10 @@
            seed. There is deliberately no length, tempo, key, reference-audio or
            negative-prompt field here, because the model has no such argument. -->
       <div id="musicGenerationControls" hidden>
-        <section class="projectStyleCard musicDirectionCard">
-          <div class="projectStyleTop"><div><span class="scopeLabel">DIRECTION</span><small id="musicRuntimeHint">YuE 2 composer</small></div></div>
-          <div class="musicDirectionBody">
-            <textarea class="txt" id="musicPrompt" placeholder="Describe the song: genre, instruments, vocal character, language, intended tempo…"></textarea>
-            <div class="styleComposerBar"><button id="musicRefineBtn" class="composerTool refineAction">✦ Refine</button></div>
-          </div>
+        <section class="h3Composer musicPromptCard">
+          <label class="composerPromptLabel" for="musicPrompt"><span>PROMPT</span></label>
+          <textarea class="txt" id="musicPrompt" placeholder="Describe the song: genre, instruments, vocal character, language, intended tempo…"></textarea>
+          <div class="composerBar"><button id="musicRefineBtn" class="composerTool refineAction" type="button">✦ Refine</button></div>
         </section>
         <section class="h3Composer">
           <div class="activePromptSkills" id="activeMusicSkill"></div>
@@ -178,10 +176,11 @@
               <div class="slider-row"><select class="txt" id="musicLora"><option value="">None · Base YuE 2</option></select><button id="musicLoraAdd" class="btn ghost sm" type="button">Add…</button></div></div>
             <div class="field"><label>Structure <span class="info" tabindex="0" role="img" aria-label="About song planning" data-tooltip="Full plans melody and chords; Melody plans melody with free accompaniment; Direct skips symbolic planning. A complete supplied score can be used with Full or Melody.">i</span></label>
               <select class="txt" id="musicPlan"><option value="full" selected>Full plan · score first</option><option value="melody">Melody only</option><option value="off">Off · straight to audio</option></select></div>
-            <div class="field"><label>Voice <span class="info" tabindex="0" role="img" aria-label="About the vocal" data-tooltip="YuE 2 has no instrumental mode. This writes an [Instrumental] section and asks for an arrangement with no lead vocal — a style direction, not a switch. Sung words always win.">i</span></label>
+            <div class="field"><label>Voice <span class="info" tabindex="0" role="img" aria-label="About the vocal" data-tooltip="Lead vocal uses the lyrics. No lead vocal requests an instrumental arrangement.">i</span></label>
               <select class="txt" id="musicVocal"><option value="lead" selected>Lead vocal</option><option value="instrumental">No lead vocal</option></select></div>
+            <div class="field" id="musicDurationRow" hidden><label for="musicDuration">Duration (seconds)</label><input class="txt" id="musicDuration" type="number" min="1" max="600" value="30"></div>
             <div class="field"><label>Seed <span class="info" tabindex="0" role="img" aria-label="About the seed" data-tooltip="Same description, lyrics and seed reproduce the same take. New seed, new arrangement.">i</span></label>
-              <div class="slider-row"><input class="txt" type="number" id="musicSeed" value="4242" min="0" step="1" inputmode="numeric"><button id="musicRandom" class="btn ghost sm" title="New seed, same song">Random</button></div></div>
+<div class="slider-row"><input class="txt" type="number" id="musicSeed" value="4242" min="0" step="1" inputmode="numeric"><button id="musicRandom" class="btn ghost sm" title="New seed, same song">Random</button></div></div>
           </div>
           <details class="musicAdvanced"><summary>Advanced</summary><div class="fld musicAbcField"><span>ABC score <em>Optional complete score</em></span>
             <textarea class="txt" id="musicAbc" rows="3" spellcheck="false" aria-label="ABC score" placeholder="Paste a complete native YuE two-voice ABC score"></textarea>

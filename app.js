@@ -2671,8 +2671,14 @@ function syncVideoModelCards(){
   const model=$('#genType').value==='image'?imageModelCards().find(item=>item.id===currentImageModel()):active;
   $('#modelPickerBtn').textContent='▣ Models · '+(model?.name||'Default');
 }
-function syncMusicModelCard(){const runtime=musicRuntime(),entry=(typeof MODEL_CATALOG!=='undefined'?MODEL_CATALOG:[]).find(item=>item.id==='music');if(!entry)return;
+function syncMusicModelCard(){bindMusicComposer();const runtime=musicRuntime(),entry=(typeof MODEL_CATALOG!=='undefined'?MODEL_CATALOG:[]).find(item=>item.id==='music');if(!entry)return;
   entry.available=musicReady();
+  const ace=runtime?.model?.includes('ACE');
+  $('#musicLora')?.closest('.field')?.toggleAttribute('hidden',!!ace);
+  $('#musicAbc')?.closest('details')?.toggleAttribute('hidden',!!ace);
+  for(const id of ['musicLora','musicAbc']){const input=$('#'+id);if(input){input.disabled=!!ace;}}
+  if($('#musicDurationRow'))$('#musicDurationRow').hidden=!ace;
+  entry.name=runtime?.model?.includes('ACE')?'ACE Music V1 Flash':'YuE 2';
   entry.detail=runtime?(runtime.ready?('Song composer · '+(runtime.device||'local runtime')+' · description, lyrics, plan, score, seed'):('Not ready · '+(((runtime.missing||[]).join(' · '))||'no runtime selected'))):'Music generation · runtime not detected';
   entry.note=runtime&&!runtime.ready?'Install YuE 2 in Models':'';}
 function fastVideoConflict(){
@@ -2737,16 +2743,27 @@ function applyGenerationType() {
 let musicSkillId='',musicSkillCustomization='',musicCompileTimer=null,musicCompileFingerprint='',musicCompileRequest=0,musicBound=false,musicLoras=[];
 function musicRuntime(){return (engine&&engine.music)||null;}
 function musicReady(){const runtime=musicRuntime();return !!(runtime&&runtime.ready);}
-async function refreshMusicLoras(selected){const select=$('#musicLora');if(!select)return;const keep=selected!==undefined?selected:select.value;
+async function refreshMusicLoras(selected){if(musicRuntime()?.model?.includes('ACE'))return;const select=$('#musicLora');if(!select)return;const keep=selected!==undefined?selected:select.value;
   try{const management=await api('/api/models/manage');musicLoras=(management.loras||[]).filter(item=>item.backend_id==='yue2');select.innerHTML='<option value="">None · Base YuE 2</option>'+musicLoras.map(item=>'<option value="'+esc(item.id)+'">'+esc(item.name)+'</option>').join('');select.value=musicLoras.some(item=>item.id===keep)?keep:'';}
   catch(error){select.innerHTML='<option value="">None · Base YuE 2</option>';}}
-function syncMusicPlanAvailability(){const plan=$('#musicPlan'),vocal=$('#musicVocal');if(!plan||!vocal)return;
+function syncMusicPlanAvailability(){
+  const ace=musicRuntime()?.model?.includes('ACE');
+  const options=$('#musicPlan');
+  if(options){
+    const key=ace?'ace':'yue';
+    if(options.dataset.backend!==key){
+      options.innerHTML=ace?'<option value="off">Direct to audio</option><option value="full">Generate score first</option>':'<option value="full">Full plan · score first</option><option value="melody">Melody only</option><option value="off">Off · straight to audio</option>';
+      options.dataset.backend=key;
+    }
+  }
+  if(ace)return;
+  const plan=$('#musicPlan'),vocal=$('#musicVocal');if(!plan||!vocal)return;
   const instrumental=vocal.value==='instrumental',hasScore=!!(($('#musicAbc')||{}).value||'').trim();
   if(instrumental&&!hasScore)plan.value='off';else if(instrumental&&hasScore&&plan.value==='off')plan.value='full';}
 function musicComposerParams(){const plan=$('#musicPlan'),vocal=$('#musicVocal');
-  return {plan_mode:plan?plan.value:'full',lyrics:$('#musicLyrics')?$('#musicLyrics').value:'',
-    abc:$('#musicAbc')?$('#musicAbc').value:'',instrumental:!!(vocal&&vocal.value==='instrumental'),
-    seed:Number($('#musicSeed')?$('#musicSeed').value:0)||0,lora_id:$('#musicLora')?$('#musicLora').value:''};}
+  return {duration_seconds:Number($('#musicDuration')?.value)||30,music_model:musicRuntime()?.model?.includes('ACE')?'ace-music':'yue2',plan_mode:plan?plan.value:'full',lyrics:$('#musicLyrics')?$('#musicLyrics').value:'',
+    abc:musicRuntime()?.model?.includes('ACE')?'':($('#musicAbc')?$('#musicAbc').value:''),instrumental:!!(vocal&&vocal.value==='instrumental'),
+    seed:Number($('#musicSeed')?$('#musicSeed').value:0)||0,lora_id:musicRuntime()?.model?.includes('ACE')?'':($('#musicLora')?$('#musicLora').value:'')};}
 function resetMusicComposer(){if($('#musicPrompt'))$('#musicPrompt').value='';if($('#musicLyrics'))$('#musicLyrics').value='';
   if($('#musicAbc'))$('#musicAbc').value='';if($('#musicPlan'))$('#musicPlan').value='full';if($('#musicVocal'))$('#musicVocal').value='lead';if($('#musicLora'))$('#musicLora').value='';
   if($('#musicSeed'))$('#musicSeed').value=Math.floor(Math.random()*1e9);musicSkillId='';musicSkillCustomization='';musicCompileFingerprint='';musicCompileRequest++;
@@ -2782,13 +2799,17 @@ async function compileMusicPreview(force){const box=$('#musicCompile');if(!box||
   if(musicCompileTimer)clearTimeout(musicCompileTimer);
   if(force){run();return;} musicCompileTimer=setTimeout(run,650);}
 function bindMusicComposer(){syncMusicPlanAvailability();refreshMusicLoras();if(musicBound)return;musicBound=true;
-  ['#musicPrompt','#musicLyrics','#musicAbc','#musicPlan','#musicVocal','#musicSeed','#musicLora'].forEach(sel=>{const el=$(sel);if(el)el.addEventListener('input',()=>{if(sel==='#musicLyrics')$('#musicLyricsRefineBtn').textContent=el.value.trim()?'✦ Refine lyrics':'✦ Write with model';if(sel==='#musicVocal'||sel==='#musicAbc')syncMusicPlanAvailability();compileMusicPreview(false);});});
+  ['#musicPrompt','#musicLyrics','#musicAbc','#musicPlan','#musicVocal','#musicSeed','#musicLora','#musicDuration'].forEach(sel=>{const el=$(sel);if(el)el.addEventListener('input',()=>{if(sel==='#musicLyrics')$('#musicLyricsRefineBtn').textContent=el.value.trim()?'✦ Refine lyrics':'✦ Write with model';if(sel==='#musicVocal'||sel==='#musicAbc')syncMusicPlanAvailability();compileMusicPreview(false);});});
   const add=$('#musicLoraAdd'),file=$('#musicLoraFile');if(add&&file)add.addEventListener('click',()=>{const source=prompt('Paste a Hugging Face adapter link or repository ID. Leave blank to choose a local .zip.','');if(source===null)return;if(!source.trim()){file.click();return;}add.disabled=true;api('/api/models/loras/import',{method:'POST',body:{source:source.trim()}}).then(item=>{refreshMusicLoras(item.id);toast('Adapter installed and selected','ok');}).catch(error=>toast(error.message,'err')).finally(()=>{add.disabled=false;});});
   if(file)file.addEventListener('change',async()=>{const chosen=file.files&&file.files[0];file.value='';if(!chosen)return;add.disabled=true;try{const item=await api('/api/models/loras/import',{method:'POST',raw:chosen,headers:{'Content-Type':'application/zip','X-File-Name':encodeURIComponent(chosen.name)}});await refreshMusicLoras(item.id);toast('Adapter installed and selected','ok');}catch(error){toast(error.message,'err');}finally{add.disabled=false;}});
   const random=$('#musicRandom');if(random)random.addEventListener('click',()=>{$('#musicSeed').value=Math.floor(Math.random()*1e9);compileMusicPreview(true);});
-  const refine=$('#musicRefineBtn');if(refine)refine.addEventListener('click',async()=>{if(!engine||!engine.formatter){toast('Install Prompt refinement in Models to use Refine.','warn');setHubView('settings');return;}refine.disabled=true;refine.textContent='Refining…';try{const params=musicComposerParams();const instrumental=!!params.instrumental;const original=$('#musicPrompt').value;const out=await api('/api/music/refine',{method:'POST',body:{prompt:original,lyrics:params.lyrics,prompt_skill_id:musicSkillId,skill_customization:musicSkillCustomization,instrumental:instrumental}});const refined=String(out.style||'').trim();const originalLen=original.trim().length;// Only adopt the refined style when it is genuinely informative; a collapsed
-  // reply like "Instrumental" must never overwrite the artist's full description.
-  if(refined && refined.length >= Math.min(originalLen||refined.length,80))$('#musicPrompt').value=refined;if(out.instrumental!=null)$('#musicVocal').value=out.instrumental?'instrumental':'lead';if(['full','melody','off'].includes(out.plan_mode))$('#musicPlan').value=out.plan_mode;syncMusicPlanAvailability();toast(out.used_ai?(out.instrumental?'Instrumental direction refined':'Music direction refined'):'Music direction structured','ok');compileMusicPreview(true);}catch(error){toast(error.message,'err');}finally{refine.disabled=false;refine.textContent='✦ Refine';}});
+  const refine=$('#musicRefineBtn');if(refine)refine.addEventListener('click',async()=>{if(!engine||!engine.formatter){toast('Install Prompt refinement in Models to use Refine.','warn');setHubView('settings');return;}refine.disabled=true;refine.textContent='Refining…';try{const params=musicComposerParams();const instrumental=!!params.instrumental;const original=$('#musicPrompt').value;const out=await api('/api/music/refine',{method:'POST',body:{prompt:original,lyrics:params.lyrics,prompt_skill_id:musicSkillId,skill_customization:musicSkillCustomization,instrumental:instrumental}});const refined=String(out.style||'').trim();const changed=!!refined&&refined!==original.trim();
+  if(changed){
+    $('#musicPrompt').value=refined;
+    $('#musicPrompt').dispatchEvent(new Event('input',{bubbles:true}));
+    toast('Prompt refined','ok');
+  }else toast('No prompt changes. Try adding more detail.','warn');
+  compileMusicPreview(true);}catch(error){toast(error.message,'err');}finally{refine.disabled=false;refine.textContent='✦ Refine';}});
   const skills=$('#musicSkillBtn');if(skills)skills.addEventListener('click',()=>openComposerPicker('music-skills'));
   $('#musicLyricsRefineBtn').addEventListener('click',event=>{event.preventDefault();openMusicLyricsSheet();});
   $('#musicLyricsScrim').addEventListener('click',closeMusicLyricsSheet);$('#musicLyricsClose').addEventListener('click',closeMusicLyricsSheet);$('#musicLyricsCancel').addEventListener('click',closeMusicLyricsSheet);
@@ -4181,6 +4202,10 @@ function openModelLicense(item){
   const music=item.media==='music',image=item.media==='image';
   $('#modelLicenseSubtitle').textContent=image?'Review Qwen Image terms before downloading.':music?'Review YuE 2 model terms before downloading.':item.id==='h3mlx'?'Review the experimental engine terms before installation.':'Review and accept the MiniMax H3 terms before the download begins.';
   $('#modelLicenseBody').innerHTML=image?'<div class="licenseReview"><p>Qwen Image uses the Qwen Research License for noncommercial evaluation. Commercial use requires a separate license. The model and isolated runtime stay in OpenMagia’s managed folder on this disk.</p><a class="btn ghost" href="https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE" target="_blank" rel="noopener">Read the complete license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the Qwen Image license.</span></label></div>':music?'<div class="licenseReview"><p>YuE 2 code is Apache-2.0. Its model weights are CC BY-NC 4.0 and download to this user’s Hugging Face cache; the runtime stays in the ignored <code>addons/yue</code> folder.</p><a class="btn ghost" href="https://github.com/multimodal-art-projection/YuE/blob/main/MODEL_LICENSE" target="_blank" rel="noopener">Read the model license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the YuE 2 model license.</span></label></div>':'<div class="licenseReview"><p>'+(item.id==='h3mlx'?'H3MLX is an experimental MIT-licensed engine and reuses your existing MiniMax H3 weights. Its complete managed engine is stored in <code>addons/h3mlx</code>.':'This backend uses MiniMax H3 weights and is governed by the MiniMax H3 Community License. OpenMagia will download the backend into this computer’s managed models folder.')+'</p><a class="btn ghost" href="'+(item.id==='h3mlx'?'https://github.com/robzombai/h3mlx/blob/master/LICENSE':'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE')+'" target="_blank" rel="noopener">Read the complete license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the applicable license.</span></label></div>';
+  if(item.id==='ace-music'){
+    $('#modelLicenseSubtitle').textContent='Review the ACE Music community license.';
+    $('#modelLicenseBody').innerHTML='<div class="licenseReview"><p>ACE Music code is Apache-2.0. Model weights use the ACE Music V1 Flash Community License.</p><a class="btn ghost" href="https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE" target="_blank" rel="noopener">Read the model license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the model license.</span></label></div>';
+  }
   if(item.id==='h3-image'){
     $('#modelLicenseSubtitle').textContent='Review the MiniMax H3 Image Community License.';
     $('#modelLicenseBody').innerHTML='<div class="licenseReview"><p>Downloads about 50 GB of INT8 weights and a separate MLX runtime for Apple Silicon.</p><a class="btn ghost" href="https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE" target="_blank" rel="noopener">Read the model license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the model license.</span></label></div>';
@@ -4200,7 +4225,7 @@ async function openModelUninstall(installationId,knownManagement=null){
   modelUninstallState={installationId,management};
   $('#modelUninstallTitle').textContent='Uninstall '+(installation.name||'model');
   $('#modelUninstallSubtitle').textContent='Remove this model and its managed files from this computer.';
-  const roleOf=item=>['qwen-image','h3-image'].includes(item.backend_id)?'image':item.backend_id==='yue2'?'music':item.backend_id==='qwen2.5-7b'?'refinement':'video';
+  const roleOf=item=>['qwen-image','h3-image'].includes(item.backend_id)?'image':['yue2','ace-music'].includes(item.backend_id)?'music':item.backend_id==='qwen2.5-7b'?'refinement':'video';
   const alternatives=(management.installations||[]).filter(item=>item.id!==installationId&&item.available&&roleOf(item)===roleOf(installation));
   const imageFallback=roleOf(installation)==='image'&&imageModelCards()[0].available;
   const installedChoices=alternatives.map(item=>'<div class="replacementRow"><span><b>'+esc(item.name)+'</b><small>'+esc(item.path)+'</small></span><button class="btn ghost" data-use-replacement="'+esc(item.id)+'">Use instead</button></div>').join('');
@@ -4212,7 +4237,7 @@ async function openModelUninstall(installationId,knownManagement=null){
 }
 
 function modelGroup(item){
-  return ({'h3-image':'image','qwen-image':'image',yue2:'music','qwen2.5-7b':'refinement'})[item.backend_id]||item.media||'video';
+  return ({'h3-image':'image','qwen-image':'image',yue2:'music','ace-music':'music','qwen2.5-7b':'refinement'})[item.backend_id]||item.media||'video';
 }
 function modelDisplayName(item){
   return ({'h3-metal':'Default',h3mlx:'H3MLX',fastvideo:'FastVideo'})[item.backend_id||item.id]||item.name||'Model';
@@ -4243,7 +4268,7 @@ async function renderSettings() {
     const group=modelGroup(item),id=item.backend_id;
     const component=({yue2:'yue','qwen2.5-7b':'formatter','h3-metal':'h3'})[id]||id;
     const working=(e.model_installs||{})[component]?.status==='running';
-    const use=item.available&&!item.active&&(group==='video'||group==='image')
+    const use=item.available&&!item.active&&(['video','image','music'].includes(group))
       ?'<button class="btn primary" data-use-'+group+'-backend="'+esc(id)+'">Use</button>':'';
     const manage=item.managed?'<button class="btn ghost" data-update-model="'+esc(component)+'" '+(working?'disabled':'')+'>'+(working?'Checking…':'Check for updates')+'</button><button class="btn ghost danger" data-uninstall-model="'+esc(item.id)+'">Uninstall</button>':'';
     return '<div class="managedModelRow"><span><b>'+esc(modelDisplayName(item))+'</b>'+(id==='h3'?'<small>Uses the H3 video installation</small>':'')+'</span><em>'+(working?'Downloading…':item.available?(item.active?'Active':'Installed'):'Download incomplete')+'</em><div class="managedModelActions">'+use+manage+'</div></div>';
@@ -4261,6 +4286,10 @@ async function renderSettings() {
     button.disabled=true;
     try{await selectImageBackend(button.dataset.useImageBackend);renderSettings();}
     catch(error){button.disabled=false;toast(error.message,'err');}
+  }));
+  $$('[data-use-music-backend]',body).forEach(button=>button.addEventListener('click',async()=>{
+    try{await api('/api/models/select',{method:'POST',body:{kind:'music_backend',model_id:button.dataset.useMusicBackend,role:'music_generation'}});await refresh(true);renderSettings();}
+    catch(error){toast(error.message,'err');}
   }));
   $$('[data-use-video-backend]',body).forEach(button=>button.addEventListener('click',async()=>{button.disabled=true;try{await api('/api/models/select',{method:'POST',body:{kind:'h3_backend',model_id:button.dataset.useVideoBackend,role:'video_generation'}});toast('Video backend activated','ok');await refresh(true);renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}}));
   $$('[data-update-model]',body).forEach(button=>button.addEventListener('click',async()=>{const component=button.dataset.updateModel;button.disabled=true;try{pendingModelUpdateNotices.add(component);await api('/api/models/install',{method:'POST',body:{component,accepted_license:true,update:true}});toast('Checking for updates…','ok');await refresh(true);renderSettings();}catch(error){pendingModelUpdateNotices.delete(component);button.disabled=false;toast(error.message,'err');}}));

@@ -447,7 +447,7 @@ body:not(.project-open){grid-template-rows:0 minmax(0,1fr) var(--timeline-h)}bod
 body:not(.project-open) #playhead{display:none}
 
 /* User-sized prompt surfaces */
-.projectStyleCard #genStyle{box-sizing:border-box;min-height:72px;max-height:50vh;resize:vertical!important;overflow:auto}.h3Composer #genPrompt{box-sizing:border-box;min-height:150px!important;max-height:70vh!important;resize:vertical!important;overflow:auto!important}.projectStyleCard #genStyle::-webkit-resizer,.h3Composer #genPrompt::-webkit-resizer{background:linear-gradient(135deg,transparent 50%,#71717a 52%,#71717a 60%,transparent 62%)}
+.projectStyleCard #genStyle{box-sizing:border-box;min-height:72px;max-height:50vh;resize:vertical!important;overflow:auto}.h3Composer :is(#genPrompt,#musicPrompt){box-sizing:border-box;min-height:150px!important;max-height:70vh!important;resize:vertical!important;overflow:auto!important}.projectStyleCard #genStyle::-webkit-resizer,.h3Composer :is(#genPrompt,#musicPrompt)::-webkit-resizer{background:linear-gradient(135deg,transparent 50%,#71717a 52%,#71717a 60%,transparent 62%)}
 
 /* Precision inspector controls */
 .inspHeadActions{display:flex;align-items:center;gap:7px}
@@ -465,10 +465,10 @@ body:not(.project-open) #playhead{display:none}
 .settingsBody{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;padding:24px 32px}.settingsCard{padding:18px;border:1px solid #2d2d32;border-radius:10px;background:#151517}.settingsCard h2{margin:0 0 14px;font-size:14px}.settingsCard>div{display:flex;justify-content:space-between;gap:18px;padding:10px 0;border-top:1px solid #27272a;font-size:12px}.settingsCard>div span,.settingsCard p,.settingsCard small{color:#8b8b94;line-height:1.55}.settingsCard p{word-break:break-all;font-size:12px}.settingsCard small{display:block;margin-top:12px}
 
 /* A distinct, contained writing surface inside the composer. */
-.h3Composer #genPrompt{width:calc(100% - 20px)!important;margin:10px 10px 4px!important;padding:13px!important;border:1px solid #34343a!important;border-radius:9px!important;background:#111113!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.02)!important}
-.h3Composer #genPrompt:focus{outline:none!important;border-color:#626269!important;box-shadow:0 0 0 2px rgba(124,92,255,.12)!important}
+.h3Composer :is(#genPrompt,#musicPrompt){width:calc(100% - 20px)!important;margin:10px 10px 4px!important;padding:13px!important;border:1px solid #34343a!important;border-radius:9px!important;background:#111113!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.02)!important}
+.h3Composer :is(#genPrompt,#musicPrompt):focus{outline:none!important;border-color:#626269!important;box-shadow:0 0 0 2px rgba(124,92,255,.12)!important}
 .projectStyleCard:focus-within,.h3Composer:focus-within{border-color:#6256a3!important;box-shadow:0 0 0 2px rgba(124,92,255,.16)!important}
-.projectStyleCard #genStyle:focus,.h3Composer #genPrompt:focus{outline:none!important;border-color:#424248!important;box-shadow:none!important}
+.projectStyleCard #genStyle:focus,.h3Composer :is(#genPrompt,#musicPrompt):focus{outline:none!important;border-color:#424248!important;box-shadow:none!important}
 .audioFadeField{padding:12px;border:1px solid #303036;border-radius:9px;background:#141416}.audioFadeField>label{margin:0}.audioFadeNote{display:block;margin:4px 0 12px;color:#71717a;font-size:12px;line-height:1.4}.audioFadeField .precisionField+.precisionField{margin-top:12px;padding-top:12px;border-top:1px solid #27272a}
 
 .revealMediaBtn{width:100%;justify-content:center;border:1px solid #34343a;background:#1d1d21;color:#e4e4e7}.revealMediaBtn:hover{background:#29292e;border-color:#52525b}
@@ -1003,7 +1003,7 @@ footer.maximized{left:82px}
 /* Models and music use the same neutral library and composer hierarchy. */
 .settingsCard>.modelManagerTabs{gap:14px}
 .backendCard.recommended{border-color:#303036;background:#121214}
-#musicGenerationControls .h3Composer{border-color:#3a3a40;box-shadow:0 8px 28px rgba(0,0,0,.2)}
+
 .modelManagerPane{padding-top:16px}
 .modelManagerPane[data-model-pane=addons] .modelInstallOptions{margin:0;border-top:0}
 .managedModelActions{display:flex;align-items:center;justify-content:flex-end;gap:7px}.managedModelActions .btn{width:auto;min-width:0;min-height:31px;padding:0 10px;white-space:nowrap}.managedModelActions .danger{padding-inline:9px}@media(max-width:760px){.managedModelActions{grid-column:1/-1;justify-self:end}}
@@ -1021,10 +1021,6 @@ footer.maximized{left:82px}
 
 /* Music follows the same full-width control rhythm as Video. */
 #musicGenerationControls .h3Composer{overflow:hidden}
-#musicGenerationControls .musicDirectionCard .projectStyleTop>div{display:grid;gap:3px;min-width:0}
-#musicGenerationControls .musicDirectionBody{padding:0 11px 11px}
-#musicGenerationControls .musicDirectionBody #musicPrompt{min-height:118px;margin-top:9px;padding:13px 14px}
-#musicGenerationControls .musicDirectionBody .styleComposerBar{margin-top:9px}
 #musicGenerationControls .musicLyricsField,#musicGenerationControls .musicAbcField{width:auto;margin:0;padding:16px 18px;box-sizing:border-box}
 #musicGenerationControls .musicLyricsField{border-bottom:1px solid #27272a}
 #musicGenerationControls #musicLyrics{min-height:220px!important;margin-top:10px;padding:13px 14px!important;border:1px solid #34343a!important;border-radius:8px!important;background:#111113!important;outline:none;resize:vertical}

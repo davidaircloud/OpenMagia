@@ -340,7 +340,7 @@ class Registry(unittest.TestCase):
 
     def test_music_is_installable_from_the_shared_models_endpoint(self):
         source = Path(server.__file__).read_text(encoding="utf-8")
-        self.assertIn('(\"h3\", \"h3mlx\", \"formatter\", \"runtime\", \"yue\", \"qwen-image\", \"fastvideo\", \"h3-image\")', source)
+        self.assertIn('(\"h3\", \"h3mlx\", \"formatter\", \"runtime\", \"yue\", \"qwen-image\", \"fastvideo\", \"h3-image\", \"ace-music\")', source)
 
     def test_generate_and_cast_are_sibling_panels(self):
         html = (Path(server.__file__).parent / "index.html").read_text(encoding="utf-8")
@@ -355,7 +355,7 @@ class Registry(unittest.TestCase):
         self.assertIn('id="musicSkillBtn"', html)
         self.assertIn('id="musicLora"', html)
         self.assertIn('id="musicLoraAdd"', html)
-        self.assertIn("lora_id:$('#musicLora')", script)
+        self.assertIn("lora_id:musicRuntime()?.model?.includes('ACE')?'':", script)
         self.assertNotIn('class="musicSkills"', html)
         self.assertNotIn('const musicCard=', script)
         self.assertIn("musicSkillMode", script)

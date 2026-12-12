@@ -29,12 +29,12 @@ class PromptComposerUiTests(unittest.TestCase):
         self.assertLess(save, open_sheet)
         self.assertIn("state.style_profile=profile;state.base_prompt=prompt", handler[:open_sheet])
 
-    def test_music_composer_uses_padded_direction_body_and_outlined_lyrics(self):
+    def test_music_composer_reuses_prompt_card_and_outlined_lyrics(self):
         html = (ROOT / "index.html").read_text(encoding="utf-8")
         css = (ROOT / "style.css").read_text(encoding="utf-8")
-        self.assertIn('class="projectStyleCard musicDirectionCard"', html)
-        self.assertIn('class="musicDirectionBody"', html)
-        self.assertIn('#musicGenerationControls .musicDirectionBody{padding:0 11px 11px}', css)
+        self.assertIn('class="h3Composer musicPromptCard"', html)
+        self.assertIn('class="composerPromptLabel" for="musicPrompt"', html)
+        self.assertIn('.h3Composer :is(#genPrompt,#musicPrompt)', css)
         self.assertIn('#musicGenerationControls #musicLyrics{', css)
         self.assertIn('border:1px solid #34343a!important', css)
 

@@ -5,6 +5,7 @@ Serves the UI, manages a media library and a multi-track timeline, runs h3
 generation (which feeds clips into the base track), and exports the timeline
 to a single MP4 via the NLE compositor (nle.py).
 """
+import ace_music
 import atexit
 import continuity_repair
 import qwen_image
@@ -170,6 +171,11 @@ MODEL_BACKENDS = [
      "summary":"Text and image-reference video with eight-pass FastH3 models. Requires separate weights.",
      "source":"https://github.com/hao-ai-lab/FastVideo", "supports":["t2va","ref2va"],
      "media":"video", "role":"video_generation"},
+    {"id":"ace-music", "name":ace_music.NAME, "provider":"ACE Music", "platforms":["darwin-arm64"],
+     "memory_min":16, "disk_gb":16, "stability":"experimental", "install_component":"ace-music",
+     "media":"music", "role":"music_generation", "supports":["lyrics","instrumental","seed"],
+     "summary":"Local 48 kHz stereo songs from a prompt and optional lyrics.",
+     "source":"https://huggingface.co/ACE-Music/ACE-Music-V1-Flash"},
     {"id":"yue2", "name":"YuE 2 · music", "provider":"m-a-p", "platforms":["darwin-arm64","darwin","linux","win32"],
      "memory_min":16, "disk_gb":12, "stability":"stable", "install_component":"yue",
      "media":"music", "role":"music_generation",
@@ -489,6 +495,13 @@ def stop_local_worker():
 
 
 def yue_music_state(force=False):
+    if _saved_model_sources.get("music_model") == "ace-music":
+        local = ace_music.state()
+        return {"ready": local["ready"], "model": ace_music.NAME, "local": local,
+                "selection": {"mode": "local", "endpoint": "", "label": ace_music.NAME},
+                "device": "Apple Silicon", "sources": [], "unsupported": [],
+                "reason": "" if local["ready"] else "Install ACE Music in Settings."}
+
     """The Settings > Music block. Cheap and cached: never reaches the network here."""
     selection = yue_selection()
     local = yue_local_runtime()
@@ -627,6 +640,11 @@ def model_management_state():
                              "managed":True,
                              "receipt":[str(formatter_root)], "imported":True, "media":"refinement"}
         installations.append(formatter_install); _save_model_registry(registry)
+    if ace_music.state()["ready"] and not any(x.get("backend_id") == "ace-music" for x in installations):
+        installations.append({"id": "install-ace-music", "backend_id": "ace-music", "name": ace_music.NAME,
+            "path": str(ace_music.HOME), "managed": True, "media": "music"})
+        registry["installations"] = installations
+        _save_model_registry(registry)
     for item in installations:
         item["active"] = ((item.get("backend_id") == "fastvideo" and using_fastvideo()) or
                           (item.get("backend_id") == "yue2" and yue_selection()["mode"] == "local") or
@@ -649,6 +667,9 @@ def model_management_state():
             item.update(available=h3_image.state()["ready"], present=h3_image.state()["present"])
         if item.get("backend_id") in IMAGE_MODULES:
             item["active"] = item["available"] and active_image_model() == item["backend_id"]
+    for item in installations:
+        if item.get("backend_id") in ("yue2", "ace-music"):
+            item["active"] = item["available"] and item["backend_id"] == _saved_model_sources.get("music_model", "yue2")
     hw = hardware_profile(); platform_id = hw["platform"]
     catalog = []
     for raw in MODEL_BACKENDS:
@@ -664,8 +685,8 @@ def model_management_state():
     for item in catalog: item["recommended"] = item["id"] == recommended
     music = yue_music_state()
     for item in catalog:
-        if item.get("media") == "music":
-            item["installed"] = bool((music.get("local") or {}).get("installed"))
+        if item.get("id") == "yue2":
+            item["installed"] = bool(yue_local_runtime()["installed"])
             item["device"] = music.get("device") or (music["selection"] or {}).get("label", "")
     return {"hardware":hw, "catalog":catalog, "installations":installations, "loras":loras,
             "music":music}
@@ -731,6 +752,14 @@ def uninstall_managed_model(installation_id):
             MODEL_SOURCE_FILE.parent.mkdir(parents=True, exist_ok=True)
             MODEL_SOURCE_FILE.write_text(json.dumps(_saved_model_sources, indent=2) + "\n")
         return {"ok":True, "removed":str(target), "active_removed":was_active}
+    if item.get("backend_id") == "ace-music":
+        subprocess.run([str(ace_music.CLI), "service", "stop"], env=dict(os.environ, ACEMUSIC_HOST="http://127.0.0.1:23779"), check=True)
+        shutil.rmtree(ace_music.HOME)
+        registry["installations"] = [x for x in items if x.get("id") != installation_id]
+        _save_model_registry(registry)
+        _saved_model_sources.pop("music_model", None)
+        MODEL_SOURCE_FILE.write_text(json.dumps(_saved_model_sources, indent=2) + "\n")
+        return {"ok": True}
     if item.get("backend_id") == "yue2":
         stop_local_worker()
         allowed = {str(YUE_LOCAL_DIR.resolve())}
@@ -1154,14 +1183,14 @@ def refine_music_brief(idea, lyrics="", skill_id="", instrumental=False, skill_c
            "--seed", "0", "--no-display-prompt", "--log-disable", "--single-turn", "--simple-io"]
     try:
         run = run_formatter_command(cmd, timeout=90)
-        data = _last_json_object(re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", run.stdout))
+        data = _last_json_object(re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", run.stdout), strict=False)
         style, refined_lyrics = sanitize_music_refined_style(data.get("style") or ""), lyrics
         if instrumental:
             # Vocals are never allowed to sneak back in for an instrumental brief,
             # and a collapsed one-word style (e.g. just "Instrumental") must never
             # replace the artist's full description: fall back to the rich brief.
             if run.returncode == 0 and style:
-                return {"style": merge_music_style(idea, style),
+                return {"style": expanded_music_style(idea, style),
                         "lyrics": yue_prompts.INSTRUMENTAL_LYRICS, "instrumental": True,
                         "plan_mode": "full", "used_ai": True}
             return {"style": fallback_style, "lyrics": yue_prompts.INSTRUMENTAL_LYRICS,
@@ -1170,7 +1199,7 @@ def refine_music_brief(idea, lyrics="", skill_id="", instrumental=False, skill_c
         refined_lines = [line for line in refined_lyrics.splitlines() if line.strip() and not line.strip().startswith("[")]
         lyrics_preserved = (not lyrics and not refined_lyrics) or (bool(lyrics) and original_lines == refined_lines)
         if run.returncode == 0 and style and lyrics_preserved:
-            return {"style": merge_music_style(idea, style),
+            return {"style": expanded_music_style(idea, style),
                     "lyrics": refined_lyrics[:yue_prompts.MAX_LYRICS_CHARS],
                     "instrumental": False if vocal_intent == "vocal" else bool(data.get("instrumental", False)),
                     "plan_mode": str(data.get("plan_mode") or "full") if str(data.get("plan_mode") or "full") in {"full", "melody", "off"} else "full",
@@ -1179,6 +1208,14 @@ def refine_music_brief(idea, lyrics="", skill_id="", instrumental=False, skill_c
         pass
     return {"style": fallback_style, "lyrics": lyrics, "instrumental": instrumental,
             "plan_mode": plan_mode, "used_ai": False}
+
+
+def expanded_music_style(original, refined):
+    merged = merge_music_style(original, refined)
+    if merged == normalize_music_brief_text(original) and len(refined.split()) >= 30:
+        # Keep the artist's concrete direction when the producer paraphrases it.
+        return trim_music_style(original.rstrip(". ") + ". " + refined)
+    return merged
 
 
 def merge_music_style(original, refined):
@@ -1235,7 +1272,7 @@ def refine_music_lyrics(idea, lyrics="", skill_id="", instrumental=False, skill_
            "--seed", "0", "--no-display-prompt", "--log-disable", "--single-turn", "--simple-io"]
     try:
         run = run_formatter_command(cmd, timeout=90)
-        data = _last_json_object(re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", run.stdout))
+        data = _last_json_object(re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", run.stdout), strict=False)
         draft = str(data.get("lyrics") or "").strip()
         if run.returncode == 0 and draft:
             return {"lyrics": draft[:yue_prompts.MAX_LYRICS_CHARS], "used_ai": True}
@@ -1394,11 +1431,19 @@ def select_model_source(kind, path="", endpoint="", model_id="", role="", token=
     global H3_BIN, H3_MODEL, FORMATTER_MODEL, FORMATTER_ENDPOINT, FORMATTER_MODEL_ID
     supplied = Path(path).expanduser()
     candidate = supplied.resolve()
-    music_kinds = {"yue_local", "yue_worker", "yue_off"}
+    music_kinds = {"music_backend", "yue_local", "yue_worker", "yue_off"}
     expected_role = "video_generation" if kind in {"h3", "h3_backend"} else (
         "music_generation" if kind in music_kinds else "image_generation" if kind == "image_backend" else "prompt_refinement")
     if role and role != expected_role:
         raise ValueError("That model is not compatible with the selected OpenMagia role.")
+    if kind == "music_backend":
+        if model_id not in ("ace-music", "yue2"):
+            raise ValueError("Unknown music model.")
+        if model_id == "ace-music" and not ace_music.state()["ready"]:
+            raise ValueError("Install ACE Music first.")
+        _saved_model_sources["music_model"] = model_id
+        MODEL_SOURCE_FILE.write_text(json.dumps(_saved_model_sources, indent=2) + "\n")
+        return {"ok": True}
     if kind == "image_backend":
         if model_id != "h3" and (model_id not in IMAGE_MODULES or not IMAGE_MODULES[model_id].state()["ready"]):
             raise ValueError("Install that image model before selecting it.")
@@ -1667,6 +1712,13 @@ def model_update_fingerprint(component):
 def install_model_component(component, update=False):
     """Run an immutable snapshot of the idempotent installer in the background."""
     model_installs[component] = {"status": "running", "message": "Preparing download…"}
+    if component == "ace-music":
+        try:
+            ace_music.install(lambda message: model_installs.update({component: {"status": "running", "message": message}}))
+            model_installs[component] = {"status": "ready", "message": "ACE Music installed"}
+        except Exception as exc:
+            model_installs[component] = {"status": "error", "message": str(exc)}
+        return
     if component == "fastvideo":
         try:
             if active_job or queue:
@@ -2523,9 +2575,9 @@ def _fallback_storyboard_split(prompt, part_count):
     return [" ".join(words[(index * len(words)) // part_count:((index + 1) * len(words)) // part_count]) or "Continue the established action." for index in range(part_count)]
 
 
-def _last_json_object(text):
+def _last_json_object(text, strict=True):
     """Return the last complete JSON object from noisy, prompt-echoing CLI output."""
-    decoder, objects = json.JSONDecoder(), []
+    decoder, objects = json.JSONDecoder(strict=strict), []
     for match in re.finditer(r"\{", text):
         try:
             value, _ = decoder.raw_decode(text[match.start():])
@@ -2783,6 +2835,10 @@ def clamp_music_params(params):
     has none. Whatever is dropped here is a control the UI must not offer.
     """
     out = {}
+    chosen = (params or {}).get("music_model", _saved_model_sources.get("music_model", "yue2"))
+    if chosen == "ace-music":
+        out["music_model"] = chosen
+        out["duration_seconds"] = max(1, min(600, float((params or {}).get("duration_seconds") or 30)))
     mode = str((params or {}).get("plan_mode") or "full")
     out["plan_mode"] = mode if mode in yue_prompts.PLAN_MODES else "full"
     out["lyrics"] = str((params or {}).get("lyrics") or "")[:yue_prompts.MAX_LYRICS_CHARS]
@@ -4849,6 +4905,11 @@ def music_request_from_scene(scene):
     markdown scaffolding and reports what it removed.
     """
     params = scene.get("params") or {}
+    if params.get("music_model", "yue2") == "ace-music":
+        if params.get("abc") or params.get("lora_id"):
+            raise ValueError("Clear the supplied score and YuE adapter to use ACE Music.")
+        return {"request": {"style": scene.get("prompt", ""), "lyrics": params.get("lyrics", ""),
+                            "seed": params.get("seed", 42)}, "audit": {"warnings": [], "plan_mode": params.get("plan_mode", "off")}}
     skill_id = str(scene.get("prompt_skill_id") or "")
     if skill_id:
         kinds = {item.get("id"): (item.get("type") or "video") for item in skill_catalog()}
@@ -5009,11 +5070,23 @@ def run_music_job(scene_id, project):
     if scene is None:
         return
     try:
-        compiled = music_request_from_scene(scene)
+        ace = (scene.get("params") or {}).get("music_model", "yue2") == "ace-music"
+        if ace:
+            output = proj_dir(project["slug"]) / "media" / f"gen-{scene_id}.flac"
+            output.parent.mkdir(parents=True, exist_ok=True)
+            if not ace_music.state()["ready"]:
+                raise ValueError("Install ACE Music in Settings first.")
+            if not ace_music.generate(scene, output,
+                    lambda: _music_scene_gone(project["slug"], scene_id),
+                    lambda phase: progress.update({scene_id: {"phase": phase, "engine": "ace-music"}})):
+                return
+            compiled = {"request": {}, "audit": {}}
+        else:
+            compiled = music_request_from_scene(scene)
         attempts = max(1, int(os.environ.get("OPENMAGIA_MUSIC_ATTEMPTS", "3")))
         base_seed = int(compiled["request"].get("seed") or 42)
         worker_id, state = None, None
-        for attempt in range(1, attempts + 1):
+        for attempt in ([] if ace else range(1, attempts + 1)):
             compiled["request"]["seed"] = _next_music_seed(base_seed, attempt - 1)
             try:
                 worker_id, state = _run_music_worker_attempt(
@@ -5027,10 +5100,12 @@ def run_music_job(scene_id, project):
                 progress[scene_id] = {"phase": "retrying variation", "completed": attempt,
                                       "total": attempts, "engine": "yue2",
                                       "attempt": attempt + 1, "attempts": attempts}
+        if ace:
+            worker_id, state = scene_id, {"result": {}}
         if not worker_id or state is None:
             raise ValueError("YuE 2 did not produce a complete variation.")
         result = dict(state.get("result") or {})
-        audio = yue_worker_download("/v1/music/" + worker_id + "/audio")
+        audio = output.read_bytes() if ace else yue_worker_download("/v1/music/" + worker_id + "/audio")
         if not audio:
             raise ValueError("The music runtime returned an empty song.")
         with lock:
@@ -5060,7 +5135,7 @@ def run_music_job(scene_id, project):
             audit = compiled["audit"]
             m["generation"] = {"prompt": scene.get("prompt", ""), "params": dict(scene.get("params") or {}),
                                "prompt_skill_id": scene.get("prompt_skill_id"), "type": "music",
-                               "engine": "yue2",
+                               "engine": "ace-music" if ace else "yue2",
                                "music": {"summary": yue_prompts.music_request_summary(compiled["request"]),
                                          "estimated_seconds": audit.get("estimated_seconds"),
                                          "plan_mode": audit.get("plan_mode"),
@@ -6166,10 +6241,12 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/models/install":
             b = self._body()
             component = str(b.get("component") or "")
-            if component not in ("h3", "h3mlx", "formatter", "runtime", "yue", "qwen-image", "fastvideo", "h3-image"):
+            if component not in ("h3", "h3mlx", "formatter", "runtime", "yue", "qwen-image", "fastvideo", "h3-image", "ace-music"):
                 return self._json({"error": "unknown model component"}, 400)
             if component in ("h3", "h3mlx", "fastvideo") and not b.get("accepted_license"):
                 return self._json({"error": "Accept the MiniMax H3 license before downloading."}, 400)
+            if component == "ace-music" and not b.get("accepted_license"):
+                return self._json({"error": "Review the ACE Music model license before installing."}, 400)
             if component == "h3-image" and not b.get("accepted_license"):
                 return self._json({"error":"Accept the MiniMax H3 Image license before downloading."}, 400)
             if component == "qwen-image" and not b.get("accepted_license"):

@@ -42,6 +42,7 @@ class ModelManagementTests(unittest.TestCase):
              mock.patch.object(server, "H3_MODEL", str(Path(td) / "missing-model")), \
              mock.patch.object(server, "H3MLX_BIN", Path(td) / "missing-h3mlx"), \
              mock.patch.object(server, "FORMATTER_MODEL", str(Path(td) / "missing-formatter.gguf")), \
+             mock.patch.object(server.ace_music, "state", return_value={"present": False, "ready": False}), \
              mock.patch.object(server.h3_image, "state", return_value={"present": False, "ready": False}), \
              mock.patch.object(server.qwen_image, "state", return_value={"ready": False}), \
              mock.patch.object(server.fast_video, "state", return_value={"ready": False}), \
@@ -57,10 +58,10 @@ class ModelManagementTests(unittest.TestCase):
         self.assertTrue(next(item for item in state["catalog"] if item["recommended"])["installed"] is False)
 
     def test_only_integrated_backend_is_advertised_as_installable(self):
-        self.assertEqual([item["id"] for item in server.MODEL_BACKENDS], ["h3-metal", "h3mlx", "fastvideo", "yue2", "h3-image", "qwen-image"])
+        self.assertEqual([item["id"] for item in server.MODEL_BACKENDS], ["h3-metal", "h3mlx", "fastvideo", "ace-music", "yue2", "h3-image", "qwen-image"])
         # Every advertised backend states which medium it actually produces, and
         # nothing is offered as installable without an execution path behind it.
-        self.assertEqual([item.get("media") for item in server.MODEL_BACKENDS], ["video", "video", "video", "music", "image", "image"])
+        self.assertEqual([item.get("media") for item in server.MODEL_BACKENDS], ["video", "video", "video", "music", "music", "image", "image"])
         self.assertTrue(all(item.get("install_component") for item in server.MODEL_BACKENDS))
         self.assertEqual(server.MODEL_BACKENDS[0]["install_component"], "h3")
         self.assertEqual(server.MODEL_BACKENDS[1]["install_component"], "h3mlx")
