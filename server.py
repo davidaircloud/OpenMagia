@@ -1142,6 +1142,15 @@ def music_vocal_intent(idea):
         return "instrumental"
     return "unspecified"
 
+def music_prompt_duration(text):
+    """Read explicit seconds/minutes without treating tempo as duration."""
+    match = re.search(r"\b(\d+(?:[.,]\d+)?)\s*(minutos?|minutes?|mins?|segundos?|seconds?|secs?)\b", str(text), re.I)
+    if not match:
+        return None
+    seconds = float(match[1].replace(",", ".")) * (60 if match[2].lower().startswith("min") else 1)
+    return max(1, min(600, seconds))
+
+
 def refine_music_brief(idea, lyrics="", skill_id="", instrumental=False, skill_customization=""):
     """Use the configured refinement model as an editor before YuE sees a request.
 
@@ -1172,7 +1181,7 @@ def refine_music_brief(idea, lyrics="", skill_id="", instrumental=False, skill_c
     instruction = (
         "You are a music producer. Return JSON only with keys style, instrumental, and plan_mode. "
         + vocal_rule +
-        "Rewrite BRIEF into a detailed 70–110 word production brief. Restate every named instrument, rhythm, texture, mood, tempo, and intended use. "
+        "Write in the same language as BRIEF. Preserve the requested lyric language explicitly, target duration, duet/harmony instructions, subject and visual mood metaphors. Rewrite BRIEF into a detailed 70–110 word production brief. Restate every named instrument, rhythm, texture, mood, tempo, and intended use. "
         "Add compatible section development, instrument roles, dynamics, stereo space, and vocal placement. "
         "The style value must contain musical and production direction only and stand alone as the complete instruction sent to a music generator. "
         "Describe requested vocals by character, placement, and frequency. Never mention JSON fields, booleans, switches, plan_mode, or whether instrumentals are on or off inside style. "
@@ -1248,7 +1257,7 @@ def trim_music_style(value):
     return head[:boundary + 1] if boundary >= int(limit * .55) else head.rstrip(" ,;:-")
 
 
-def refine_music_lyrics(idea, lyrics="", skill_id="", instrumental=False, skill_customization=""):
+def refine_music_lyrics(idea, lyrics="", skill_id="", instrumental=False, skill_customization="", duration_seconds=None):
     """Draft or revise lyrics separately so the artist can review them before use."""
     idea, lyrics = str(idea or "").strip(), str(lyrics or "").strip()
     if not idea and not lyrics:
@@ -1263,9 +1272,17 @@ def refine_music_lyrics(idea, lyrics="", skill_id="", instrumental=False, skill_
             "but you may change words, rhyme, meter, repetition, and section order."
             if lyrics else
             "Draft concise, singable lyrics from the song direction.")
+    duration = music_prompt_duration(idea) or duration_seconds
+    length_rule = ""
+    if duration:
+        seconds = max(1, min(600, float(duration)))
+        words = round(seconds * 1.6)
+        length_rule = (f"Target song duration is {seconds:g} seconds. Write approximately {words} sung words "
+                       "including written-out chorus repetitions, with a complete verse/chorus/bridge/outro structure. "
+                       "Allow space for musical rests. Duration is an arrangement target, not guaranteed by word count. ")
     instruction = (
-        "Act as a lyric editor. " + task + " Use bracketed section tags such as [Verse], [Chorus], and [Bridge]. "
-        "Do not include commentary, production notes, markdown fences, or a title. "
+        "Act as a lyric editor. " + length_rule + task + " Honor the explicit sung language, subject and requested vocal harmony in MUSIC DIRECTION. If no language is specified, use its language. Write a repeated chorus for any requested two-voice chorus, keeping harmony direction in a standalone [Chorus - two voices] section tag, never inline between sung words. Use bracketed section tags such as [Verse], [Chorus], and [Bridge]. "
+        "Do not include commentary, production notes, chord names, solfege annotations, markdown fences, or a title. "
         "Return only valid JSON in exactly this shape: {\"lyrics\":\"[Verse]\\n...\"}.\n"
         f"MUSIC DIRECTION:\n{idea}\nSKILL DIRECTION:\n{direction}\nCURRENT LYRICS:\n{lyrics}")
     cmd = [FORMATTER_BIN, "-m", FORMATTER_MODEL, "-p", instruction, "-n", "1200", "--temp", "0.3",
@@ -6284,10 +6301,12 @@ class Handler(BaseHTTPRequestHandler):
                 if b.get("action") == "title":
                     return self._json(generate_music_title(b.get("prompt"), b.get("lyrics"), b.get("prompt_skill_id")))
                 if b.get("action") == "lyrics":
-                    return self._json(refine_music_lyrics(b.get("prompt"), b.get("lyrics"), b.get("prompt_skill_id"), instrumental,
-                                                          b.get("skill_customization")))
-                return self._json(refine_music_brief(b.get("prompt"), b.get("lyrics"), b.get("prompt_skill_id"), instrumental,
-                                                     b.get("skill_customization")))
+                    result = refine_music_lyrics(b.get("prompt"), b.get("lyrics"), b.get("prompt_skill_id"), instrumental,
+                                                          b.get("skill_customization"), b.get("duration_seconds"))
+                    return self._json({**result, "duration_seconds": music_prompt_duration(b.get("prompt")) or b.get("duration_seconds")})
+                result = refine_music_brief(b.get("prompt"), b.get("lyrics"), b.get("prompt_skill_id"), instrumental,
+                                                     b.get("skill_customization"))
+                return self._json({**result, "duration_seconds": music_prompt_duration(b.get("prompt")) or b.get("duration_seconds")})
             except ValueError as exc:
                 return self._json({"error": str(exc)}, 400)
         if p == "/api/music/stop":

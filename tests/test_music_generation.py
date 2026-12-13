@@ -24,6 +24,19 @@ LYRICS = ("# Kettle Season\n"
           "Morning can have half of me")
 
 
+class PromptDuration(unittest.TestCase):
+    def test_spanish_minutes_and_decimal_minutes(self):
+        self.assertEqual(server.music_prompt_duration("durar 2 minutos, coro a doble voz"), 120)
+        self.assertEqual(server.music_prompt_duration("1,5 minutos"), 90)
+
+    def test_seconds_and_tempo(self):
+        self.assertEqual(server.music_prompt_duration("120 BPM, 45 seconds"), 45)
+        self.assertIsNone(server.music_prompt_duration("120 BPM"))
+
+    def test_duration_stays_within_runtime_limits(self):
+        self.assertEqual(server.music_prompt_duration("20 minutes"), 600)
+
+
 class RequestCompiler(unittest.TestCase):
     def test_section_tags_survive_and_words_are_verbatim(self):
         compiled = yue.format_music_request(idea="piano pop", lyrics=LYRICS, song_id="kettle")
@@ -480,6 +493,17 @@ class Skills(unittest.TestCase):
         self.assertIn("A brighter line", result["lyrics"])
         prompt = formatter.call_args.args[0][formatter.call_args.args[0].index("-p") + 1]
         self.assertIn("Rewrite and improve", prompt)
+
+    def test_lyrics_refinement_receives_spanish_duration_and_vocal_requirements(self):
+        drafted = SimpleNamespace(returncode=0, stderr="", stdout='{"lyrics":"[Verse]\\nMis perritos"}')
+        with mock.patch.object(server, "formatter_available", return_value=True), \
+             mock.patch.object(server, "run_formatter_command", return_value=drafted) as formatter:
+            server.refine_music_lyrics("en español, 2 minutos, coro a doble voz", duration_seconds=30)
+            cmd = formatter.call_args.args[0]
+            instruction = cmd[cmd.index("-p") + 1]
+            self.assertIn("120 seconds", instruction)
+            self.assertIn("requested vocal harmony", instruction)
+            self.assertIn("never inline between sung words", instruction)
 
     def test_music_title_is_generated_by_the_refinement_model(self):
         titled = SimpleNamespace(returncode=0, stderr="", stdout='{"title":"Neon Afterglow"}')
