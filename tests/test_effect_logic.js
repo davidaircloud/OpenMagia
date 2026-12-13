@@ -46,6 +46,7 @@ assert.equal(audioContext.getAudioEl(media),firstAudio);
 assert.notEqual(firstAudio.dataset.audioKey,secondAudio.dataset.audioKey);
 // Video clip fades must scale the volume, including boosted clips.
 const mixContext=vm.createContext({state:{tracks:[{kind:'video',clips:[{id:'v',mediaId:'m',start:0,in:0,out:4,volume:.5,audioFade:{in:1}}]}]},globalMute:false,clamp:(v,a,b)=>Math.max(a,Math.min(b,v)),mediaById:()=>({kind:'video',hasAudio:true})});
+vm.runInContext(source.slice(source.indexOf('const RATE_MIN'),source.indexOf('function filmstripPlan(')),mixContext);
 vm.runInContext(source.slice(source.indexOf('function audioSources('),source.indexOf('function updateAudio(')),mixContext);
 assert.equal(mixContext.audioSources(.5)[0].gain,.25);
 // Loop carries frame overshoot and seeks every active audio clip after wrapping.

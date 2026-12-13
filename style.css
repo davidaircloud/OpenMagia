@@ -209,6 +209,13 @@ footer.maximized{height:68vh}
 .clip:hover .trim::after,.clip.sel .trim::after{opacity:1}.clip .trim.l::after{left:2px}.clip .trim.r::after{right:2px}
 .clip .mflag{position:absolute;top:4px;right:6px;font-size:10px;color:#fff;opacity:.85;pointer-events:none}
 .clip .trbadge{position:absolute;left:-1px;top:0;bottom:0;width:5px;background:linear-gradient(180deg,#FFD27A,var(--accent));pointer-events:none}
+.clip .filmstrip{position:absolute;inset:0;z-index:0;overflow:hidden;pointer-events:none;border-radius:inherit}
+.clip .filmstrip.has{background:rgba(0,0,0,.22)}
+.clip .filmstrip img{position:absolute;top:0;bottom:0;height:100%;object-fit:cover;user-select:none;-webkit-user-drag:none;filter:saturate(.92)}
+.clip .filmstrip img:not(:first-child){box-shadow:-1px 0 0 rgba(0,0,0,.28)}
+/* Restrained title contrast backing: only when tiles are painted, a soft dark
+   scrim fades out under the clip title so bright frames stay legible. */
+.clip .filmstrip.has~.body{background:linear-gradient(180deg,rgba(0,0,0,.38),rgba(0,0,0,0) 32px)}
 #playhead{position:absolute;top:0;bottom:0;width:2px;background:var(--accent);z-index:20;pointer-events:none;box-shadow:0 0 8px rgba(217,90,59,.6)}
 #playhead .cap{position:absolute;top:-2px;left:50%;transform:translateX(-50%);width:14px;height:14px;background:var(--accent);clip-path:polygon(50% 100%,0 0,100% 0);border-radius:2px}
 #tlRuler{cursor:crosshair}
@@ -1087,3 +1094,29 @@ footer.maximized{left:82px}
 .generationInspectorError{min-width:0;max-width:100%;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}.generationInspectorError>*{min-width:0}.generationInspectorError details{font-size:12px;color:#a1a1aa}.generationInspectorError summary{cursor:pointer}.generationInspectorError pre{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.5 ui-monospace,monospace}.generationInspectorError button{min-width:0;white-space:normal}
 
 #musicGenerationControls .musicLyricsField{border-top:1px solid #27272a;padding:14px 13px}
+/* Milestone 4 — subtitle sheet */
+#subtitleSheet{position:fixed;inset:0;z-index:180;visibility:hidden;pointer-events:none}
+#subtitleSheet.on{visibility:visible;pointer-events:auto}
+#subtitleSheet .sheetScrim{position:absolute;inset:0;opacity:0;background:rgba(0,0,0,.58);transition:opacity .2s}
+#subtitleSheet.on .sheetScrim{opacity:1}
+#subtitleSheet .subtitlePanel{width:min(560px,94vw);transform:translateX(100%)}
+#subtitleSheet.on .subtitlePanel{transform:translateX(0)}
+.subtitleBody{gap:14px;overflow:auto}
+.subtitleActions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.subtitleCueList{display:grid;gap:10px;min-height:120px;border:1px solid #303036;border-radius:10px;background:#141416;padding:12px}
+.subtitleCueEmpty{color:#85858e;font-size:12px;place-self:center}
+.subtitleCue{display:grid;grid-template-columns:84px 84px minmax(0,1fr) auto;gap:8px;align-items:start}
+.subtitleCue .txt{height:34px;font-size:12px;padding:4px 8px}
+.subtitleCue textarea.txt{height:58px;resize:vertical;line-height:1.4}
+.subtitleCueRemove{background:none;border:1px solid #3a3a41;border-radius:8px;color:#a1a1aa;cursor:pointer;min-width:30px;min-height:34px}
+.subtitleBurnRow{display:grid;gap:4px}
+.subtitleBurnRow label{display:flex;gap:8px;align-items:center;font-size:13px;color:#d4d4d8}
+.subtitleFoot{display:grid!important;grid-template-columns:auto auto minmax(0,1fr);gap:9px}
+@media(max-width:620px){.subtitleCue{grid-template-columns:70px 70px minmax(0,1fr) auto}}
+
+/* Milestone 5 — project-scoped search results in the media bin */
+.projectSearchResults{display:grid;gap:2px;max-height:220px;overflow:auto;padding:6px 8px;border-bottom:1px solid #2c2c31}
+.projectSearchGroup{color:#85858e;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:6px 6px 2px}
+.projectSearchRow{display:block;width:100%;text-align:left;background:none;border:0;border-radius:8px;color:#d4d4d8;font-size:12px;padding:6px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.projectSearchRow:hover{background:#1d1d21}
+.projectSearchEmpty{color:#85858e;font-size:12px;padding:8px 6px}

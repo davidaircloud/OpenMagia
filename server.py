@@ -8,6 +8,8 @@ to a single MP4 via the NLE compositor (nle.py).
 import ace_music
 import atexit
 import continuity_repair
+import operations
+import project_search
 import qwen_image
 import h3_image
 import fast_video
@@ -107,7 +109,11 @@ if not os.environ.get("H3_FFPROBE"):
 DATA = ROOT / "data"
 SKILL_ROOT = ROOT / "skills" / "openmagia"
 SKILL_CATALOG_FILE = SKILL_ROOT / "catalog.json"
-PROJECTS = ROOT / "projects"
+# Runtime project data (media, thumbnails, filmstrip tiles, probes) can live
+# outside the fingerprinted implementation checkout by setting
+# OPENMAGIA_PROJECTS; the default keeps the historic in-repo location.
+_projects_override = os.environ.get("OPENMAGIA_PROJECTS", "").strip()
+PROJECTS = Path(_projects_override).expanduser() if _projects_override else ROOT / "projects"
 ACTIVE_FILE = DATA / "active.json"
 CONFIG_FILE = ROOT / "config.json"
 DEFAULT_FORMATTER_MODEL = ROOT / "addons" / "models" / "qwen2.5-7b" / "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
@@ -1834,7 +1840,8 @@ def install_model_component(component, update=False):
 def push_timeline_undo(project):
     slug = project.get("slug") or active_slug()
     stack = undo_stacks.setdefault(slug, [])
-    stack.append(json.loads(json.dumps({"tracks": project.get("tracks", []), "timelineMagia": project.get("timelineMagia")})))
+    stack.append(json.loads(json.dumps({"tracks": project.get("tracks", []), "timelineMagia": project.get("timelineMagia"),
+                                        "subtitles": project.get("subtitles")})))
     del stack[:-50]
 
 def undo_timeline(project):
@@ -1847,6 +1854,11 @@ def undo_timeline(project):
         project.pop("timelineMagia", None)
     else:
         project["timelineMagia"] = snapshot["timelineMagia"]
+    if "subtitles" in snapshot:
+        if snapshot["subtitles"] is None:
+            project.pop("subtitles", None)
+        else:
+            project["subtitles"] = snapshot["subtitles"]
     save_project(project)
     return True
 
@@ -1922,6 +1934,189 @@ def proj_uploads_dir(project):
 def abs_media(project, m):
     """Absolute path for a media item (its src is relative to the project folder)."""
     return proj_dir(project["slug"]) / m["src"].lstrip("/")
+
+
+class FilmstripCache:
+    """Timeline filmstrip sampler with dedup and bounded background extraction.
+
+    Cache identity is the source fingerprint (absolute path, size and mtime),
+    the tile width and a source-time bucket, so two trims of the same file,
+    repeated scroll/zoom requests and re-renders all reuse identical JPEGs and
+    a replaced source file naturally invalidates its own tiles. Cached tiles
+    come back immediately with the existing media poster; uncached timestamps
+    are queued to at most max_times in-flight samples guarded by a worker
+    semaphore so rapid timeline scrolling cannot fan out unbounded FFmpeg jobs.
+    """
+
+    def __init__(self, max_workers=2, max_times=64, bucket=0.05, executor=None,
+                 max_failed=4096, tile_max_age=7 * 24 * 3600):
+        self.max_workers = max_workers
+        self.max_times = max_times
+        self.bucket = bucket
+        self.max_failed = max(1, int(max_failed))
+        self.tile_max_age = tile_max_age
+        self._executor = executor  # optional callable(thunk) for tests/sync use
+        self._sem = threading.Semaphore(max_workers)
+        self._lock = threading.Lock()
+        self._inflight = {}  # strip dir -> queued job count
+        self._threads = []  # spawned worker threads, joined by quiesce()
+        self._failed = set()  # tile paths whose extraction already failed
+        self._sweep_at = {}  # strip dir -> last eviction pass timestamp
+
+    def fingerprint(self, path):
+        st = path.stat()
+        return hashlib.md5(("%s|%d|%d" % (path, st.st_size, int(st.st_mtime))).encode()).hexdigest()[:12]
+
+    def bucket_time(self, t):
+        return round(round(float(t) / self.bucket) * self.bucket, 3)
+
+    def tile_path(self, strip_dir, fp, width, tb):
+        return strip_dir / ("%s-%d-%d.jpg" % (fp, int(width), int(round(tb * 1000))))
+
+    def get(self, project, media, times, width=160):
+        """Return {poster, tiles:[{t,url}], pending, width} for requested source times."""
+        result = {"poster": None, "tiles": [], "pending": 0, "width": int(width)}
+        if not media or media.get("kind") != "video":
+            return result
+        src = abs_media(project, media)
+        try:
+            if not src.is_file():
+                return result
+            fp = self.fingerprint(src)
+        except OSError:
+            return result
+        strip_dir = proj_media_dir(project) / "thumbs" / "strips"
+        strip_dir.mkdir(parents=True, exist_ok=True)
+        tiles, missing = [], []
+        seen = set()
+        for raw in (times or [])[: self.max_times]:
+            try:
+                t = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(t) or t < 0:
+                continue
+            tb = self.bucket_time(t)
+            if tb in seen:
+                continue
+            seen.add(tb)
+            f = self.tile_path(strip_dir, fp, width, tb)
+            try:
+                cached = f.is_file() and f.stat().st_size > 0
+            except OSError:
+                cached = False
+            if cached:
+                tiles.append({"t": tb, "url": "/media/thumbs/strips/" + f.name})
+            elif str(f) not in self._failed:
+                # tombstoned buckets (no frame at that time in the source)
+                # are not re-queued so repeated scroll passes stay quiet
+                missing.append((tb, f, src))
+        if missing:
+            self._sweep(strip_dir)
+            result["pending"] = self._queue(str(strip_dir), missing, int(width))
+        result["tiles"] = tiles
+        poster = media.get("thumb")
+        result["poster"] = poster or None
+        return result
+
+    def inflight(self):
+        """Total queued-but-unfinished samples across strip dirs (test hook)."""
+        with self._lock:
+            return sum(self._inflight.values())
+
+    def _queue(self, key, jobs, width):
+        with self._lock:
+            room = max(0, self.max_times - self._inflight.get(key, 0))
+            jobs = jobs[:room]
+            if jobs:
+                self._inflight[key] = self._inflight.get(key, 0) + len(jobs)
+        if not jobs:
+            return 0
+        thunk = lambda: self._worker(key, jobs, width)  # noqa: E731
+        if self._executor is not None:
+            self._executor(thunk)
+            return len(jobs)
+        thread = threading.Thread(target=thunk, daemon=True)
+        with self._lock:
+            self._threads.append(thread)
+        thread.start()
+        return len(jobs)
+
+    def quiesce(self, timeout=5.0):
+        """Wait for ALL spawned extraction threads to finish; True if done.
+
+        Tests and shutdown use this instead of racing leaked daemon workers
+        against TemporaryDirectory cleanup or the next test's mocks. Each
+        pass re-snapshots the alive threads (workers may be spawned while
+        others are being joined) and True is returned only when no spawned
+        thread is alive; joining threads never holds the cache lock.
+        """
+        deadline = time.time() + timeout
+        while True:
+            with self._lock:
+                alive = [t for t in self._threads if t.is_alive()]
+            if not alive:
+                with self._lock:
+                    self._threads = [t for t in self._threads if t.is_alive()]
+                return True
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return False
+            for thread in alive:
+                thread.join(max(0.0, deadline - time.time()))
+            # loop: re-snapshot so newly spawned threads are also waited for
+
+    def _sweep(self, strip_dir):
+        """Evict strip tiles older than tile_max_age (throttled to 60s/dir).
+
+        Replacing a source file orphans its old-fingerprint tiles; the strip
+        dir is shared by every source so stale fingerprints cannot be
+        identified individually, making bounded age the safe eviction rule.
+        """
+        now = time.time()
+        key = str(strip_dir)
+        if now - self._sweep_at.get(key, 0.0) < 60.0:
+            return
+        self._sweep_at[key] = now
+        cutoff = now - self.tile_max_age
+        try:
+            for f in strip_dir.glob("*.jpg"):
+                try:
+                    if f.stat().st_mtime < cutoff:
+                        f.unlink()
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    def _tombstone(self, target):
+        with self._lock:
+            if len(self._failed) >= self.max_failed:
+                # cap the tombstone set: the oldest entries expire so a
+                # transient ffmpeg failure is not permanent for the process
+                # lifetime (a re-queue may happen at most once per cap cycle)
+                self._failed.clear()
+            self._failed.add(str(target))
+
+    def _worker(self, key, jobs, width):
+        try:
+            for tb, target, src in jobs:
+                if target.is_file():
+                    continue
+                try:
+                    with self._sem:
+                        if not target.is_file():
+                            if nle.sample_thumb(src, target, tb, width, q=4) is None:
+                                self._tombstone(target)
+                except Exception:
+                    self._tombstone(target)
+        finally:
+            with self._lock:
+                self._inflight[key] = max(0, self._inflight.get(key, 0) - len(jobs))
+                self._threads = [t for t in self._threads if t.is_alive()]
+
+
+filmstrip_cache = FilmstripCache()
 
 
 def _unique_target(d, name):
@@ -4233,6 +4428,505 @@ def clip_duration(clip):
     return max(0.05, float(clip.get("out", 0)) - float(clip.get("in", 0)))
 
 
+def sanitize_rates(value):
+    """Validate a milestone-2 rate curve for clip storage.
+
+    Returns a sanitized ordered list of {at, rate} points (possibly empty),
+    or None when the payload is not a rate list. Invalid numbers are dropped
+    by the same rules nle._rate_points applies, so preview and export never
+    disagree about a stored clip.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        return None
+    pts = []
+    for p in value:
+        if not isinstance(p, dict):
+            continue
+        try:
+            at = float(p.get("at", 0.0))
+            rate = float(p.get("rate", 1.0))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(at) or at < 0 or not math.isfinite(rate):
+            continue
+        pts.append({"at": round(at, 6), "rate": round(max(nle.RATE_MIN, min(nle.RATE_MAX, rate)), 6)})
+    pts.sort(key=lambda p: p["at"])
+    return pts
+
+
+def project_revision(proj):
+    """Content revision of the editable project state (Milestone 7 consent).
+
+    A stable hash over the parts external writers may change; clients must
+    echo the revision they read back (`expect_revision`) so a write lands
+    only when nothing moved since the client looked.
+    """
+    payload = json.dumps({k: proj.get(k) for k in ("tracks", "subtitles", "media")},
+                         sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+# Completed batch results keyed by requestId, so a duplicate request replays
+# the stored outcome instead of re-applying. Bounded, in-process only.
+_batch_results = {}
+
+
+def batch_edit(proj, b):
+    """Milestone 6: validated multi-operation batch (returns payload, code).
+
+    Optional baseRevision pins the client's view (409 + current revision on
+    mismatch, same contract as the Milestone 7 revision guards); requestId
+    replays a completed batch safely; omitting "apply" returns the readable
+    diff preview without touching the project.
+    """
+    ops = b.get("operations")
+    request_id = str(b.get("requestId") or "")[:128]
+    base = b.get("baseRevision")
+    fingerprint = hashlib.sha256(
+        json.dumps(ops, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    # Replay/id-collision lookup runs BEFORE the revision guard: a safe
+    # replay of an already-applied idempotent request must keep returning
+    # the stored result even after the revision has moved on (round-3 audit
+    # improvement). A *new* application still enforces baseRevision below.
+    if request_id and request_id in _batch_results:
+        prior = _batch_results[request_id]
+        if prior["fingerprint"] == fingerprint:
+            # safe replay of an already-applied batch
+            return {**prior["result"], "replayed": True}, 200
+        return ({"error": "requestId already used with different operations",
+                 "revision": project_revision(proj)}, 409)
+    if base is not None and str(base) != project_revision(proj):
+        return ({"error": "project revision changed since the client last read it",
+                 "revision": project_revision(proj)}, 409)
+    errors, diff = operations.validate_batch(proj, ops)
+    if errors:
+        return {"error": errors[0]["error"], "details": errors}, 400
+    if not b.get("apply"):
+        return {"ok": True, "preview": True, "diff": diff,
+                "revision": project_revision(proj)}, 200
+    result, diff, err = operations.apply_batch(
+        proj, ops, push_undo=push_timeline_undo)
+    if err:
+        return {"error": err[0]["error"], "details": err}, 400
+    save_project(proj)
+    response = {**result, "diff": diff, "replayed": False,
+                "revision": project_revision(proj)}
+    if request_id:
+        _batch_results[request_id] = {"fingerprint": fingerprint, "result": response}
+        while len(_batch_results) > 128:
+            _batch_results.pop(next(iter(_batch_results)))
+    return response, 200
+
+
+# ---------------------------------------------------------------------------
+# Milestone 7 write consent: expiring, revision- and project-bound proposal
+# tokens (round-6 native review). A client proposes a validated batch, a
+# HUMAN approves the concrete operations, and only the proposal token —
+# bound to the project slug, the exact operations and the revision it was
+# approved against, and expiring after PROPOSAL_TTL_SECONDS — can apply it.
+# Echoing a revision is NOT consent: the token is opaque and unguessable.
+# ---------------------------------------------------------------------------
+PROPOSAL_TTL_SECONDS = 300.0
+MAX_PROPOSALS = 128
+_proposals = {}
+
+
+def _proposal_fingerprint(ops):
+    return hashlib.sha256(
+        json.dumps(ops, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def create_proposal(proj, b, now=None, ttl=None):
+    """Validate a batch WITHOUT applying it and return a scoped proposal.
+
+    Returns (payload, code). The proposal binds: project slug, exact
+    operations (fingerprint), the project revision at approval time and an
+    expiry. Opaque token; no paths or secrets are stored in the view.
+    """
+    ops = b.get("operations")
+    errors, diff = operations.validate_batch(proj, ops)
+    if errors:
+        return {"error": errors[0]["error"], "details": errors}, 400
+    now = time.time() if now is None else float(now)
+    ttl = PROPOSAL_TTL_SECONDS if ttl is None else max(1.0, float(ttl))
+    token = uuid.uuid4().hex
+    _proposals[token] = {
+        "token": token, "project": proj.get("slug"), "operations": ops,
+        "fingerprint": _proposal_fingerprint(ops),
+        "revision": project_revision(proj),
+        "created": now, "expires": now + ttl, "diff": diff, "applied": None,
+    }
+    while len(_proposals) > MAX_PROPOSALS:
+        oldest = min(_proposals, key=lambda k: _proposals[k]["created"])
+        _proposals.pop(oldest, None)
+    return {"ok": True, "token": token, "revision": _proposals[token]["revision"],
+            "diff": diff, "expiresAt": _proposals[token]["expires"],
+            "status": "awaiting-approval"}, 200
+
+
+def proposal_view(proj, token):
+    rec = _proposals.get(str(token))
+    if rec is None:
+        return {"error": "no such proposal"}, 404
+    now = time.time()
+    return {"token": rec["token"], "project": rec["project"],
+            "revision": rec["revision"], "diff": rec["diff"],
+            "operations": rec["operations"],
+            "status": ("applied" if rec["applied"] is not None else
+                       "expired" if now > rec["expires"] else "awaiting-approval"),
+            "expiresAt": rec["expires"]}, 200
+
+
+def apply_proposal(proj, token, now=None):
+    """Apply an approved proposal through the shared M6 batch path.
+
+    - unknown token            -> 404
+    - other project            -> 404 (tokens resolve inside one project)
+    - already applied          -> stored result replayed (idempotent)
+    - expired                  -> 410 (must re-propose and re-approve)
+    - revision moved on        -> 409 + current revision (stale approval)
+    - otherwise                -> ONE undo step, saved, replayable.
+    """
+    rec = _proposals.get(str(token))
+    if rec is None:
+        return {"error": "no such proposal"}, 404
+    if rec["project"] != proj.get("slug"):
+        return {"error": "proposal belongs to a different project"}, 404
+    if rec["applied"] is not None:
+        return {**rec["applied"], "replayed": True}, 200
+    now = time.time() if now is None else float(now)
+    if now > rec["expires"]:
+        return {"error": "proposal expired — re-propose and get fresh approval",
+                "revision": project_revision(proj)}, 410
+    if str(rec["revision"]) != project_revision(proj):
+        return {"error": "project changed since this proposal was approved",
+                "revision": project_revision(proj)}, 409
+    result, diff, err = operations.apply_batch(
+        proj, rec["operations"], push_undo=push_timeline_undo)
+    if err:
+        return {"error": err[0]["error"], "details": err}, 400
+    save_project(proj)
+    response = {"ok": True, "token": rec["token"], "operations": result["operations"],
+                "diff": diff, "replayed": False, "revision": project_revision(proj)}
+    rec["applied"] = response
+    return response, 200
+
+
+def prepare_clip_update(proj, clip_id, b):
+    """Validate EVERY field of a PUT /api/clips/:id body before ANY mutation.
+
+    Round-7 atomicity fix: the previous handler persisted registry
+    trim/grade/transition changes (save_project) BEFORE the legacy field
+    validation could reject the request, so a mixed body of registry +
+    failing legacy fields left a partial change on disk while returning
+    400/404. This function is PURE: on rejection the project is untouched
+    and no undo snapshot is pushed.
+
+    Returns (ops, None, None) when the whole body is acceptable — ops is the
+    registry batch covering in/out/color/transition (possibly empty) — or
+    (None, payload, code) with the first rejection.
+    """
+    track, clip = operations._find_clip(proj, clip_id)
+    if clip is None:
+        return None, {"error": "no such clip"}, 404
+    if "removeMagiaEffects" in b:
+        categories = b["removeMagiaEffects"]
+        if not isinstance(categories, list) or any(key not in MAGIA_CATEGORY_KEYS for key in categories):
+            return None, {"error": "Unknown effect category"}, 400
+    if "color" in b:
+        # stricter LUT/color validation runs before anything is applied.
+        err = sanitize_lut_color(proj, b["color"])
+        if err:
+            return None, {"error": err}, 400
+    if "rates" in b:
+        if sanitize_rates(b.get("rates")) is None:
+            return None, {"error": "'rates' must be a list of {at, rate} points"}, 400
+    if "trackId" in b and b["trackId"] != track["id"]:
+        target = next((x for x in proj["tracks"] if x["id"] == b["trackId"]), None)
+        if not target:
+            return None, {"error": "no such target track"}, 404
+        if target["kind"] != track["kind"]:
+            return None, {"error": "Clips can only move between compatible lanes."}, 400
+    ops = []
+    if "in" in b or "out" in b:
+        ops.append({"op": "trimClip", "clipId": clip_id,
+                    "in": b.get("in", clip.get("in")),
+                    "out": b.get("out", clip.get("out"))})
+    if "color" in b:
+        ops.append({"op": "setGrade", "clipId": clip_id, "color": b["color"]})
+    if "transition" in b:
+        ops.append({"op": "setTransition", "clipId": clip_id,
+                    "transition": b["transition"]})
+    if ops:
+        errors, _diff = operations.validate_batch(proj, ops)
+        if errors:
+            return None, {"error": errors[0]["error"], "details": errors}, 400
+    return ops, None, None
+
+
+# Keys the legacy loop copies onto the clip (registry-covered in/out/color/
+# transition are NOT here anymore — round-7 removed the double-apply that
+# overwrote the registry's normalization and defaults).
+CLIP_LEGACY_SCALARS = ("start", "zoom", "position", "muted", "detached",
+                       "audioClipId", "audioFade", "audioProcessing", "volume",
+                       "motion", "transformLayers", "keyframes", "blur", "mask")
+CLIP_OTHER_MUTATED_KEYS = ("rates", "trackId", "removeMagiaEffects")
+
+
+def update_clip(proj, clip_id, b):
+    """PUT /api/clips/:id as ONE validated, undoable, single-write operation.
+
+    Round-7 atomicity fix: every field — registry trim/grade/transition AND
+    legacy scalars, rates, removeMagiaEffects and trackId moves — is
+    validated by prepare_clip_update BEFORE any mutation, so a mixed body
+    can never persist a partial change yet return an error. When the
+    request mutates anything it pushes exactly ONE undo snapshot (covering
+    registry ops and legacy scalars alike, so inspector edits join the same
+    undo history the assistant's batches use) and saves the project ONCE.
+
+    Returns (payload, code); the payload is the updated clip on success.
+    """
+    if "expectRevision" in b and str(b.get("expectRevision")) != project_revision(proj):
+        return ({"error": "project revision changed since the client last read it",
+                 "revision": project_revision(proj)}, 409)
+    ops, err, code = prepare_clip_update(proj, clip_id, b)
+    if err is not None:
+        return err, code
+    mutating = bool(ops) or any(k in b for k in CLIP_LEGACY_SCALARS + CLIP_OTHER_MUTATED_KEYS)
+    if mutating:
+        push_timeline_undo(proj)
+    if ops:
+        # validated once in prepare; apply_batch re-validates on the same
+        # state, so the defensive 400 below cannot leave a partial apply.
+        result, _diff, apply_err = operations.apply_batch(proj, ops)
+        if apply_err:
+            return {"error": apply_err[0]["error"], "details": apply_err}, 400
+    track, c = operations._find_clip(proj, clip_id)
+    if c is None:
+        return {"error": "no such clip"}, 404
+    destination = track
+    if "removeMagiaEffects" in b:
+        restore_magia_effects(c, b["removeMagiaEffects"])
+    for k in CLIP_LEGACY_SCALARS:
+        if k in b:
+            c[k] = b[k]
+    if "rates" in b:
+        rates = sanitize_rates(b.get("rates"))
+        if rates:
+            c["rates"] = rates
+        else:
+            c.pop("rates", None)
+    if "trackId" in b and b["trackId"] != track["id"]:
+        target = next((x for x in proj["tracks"] if x["id"] == b["trackId"]), None)
+        if not target:
+            return {"error": "no such target track"}, 404
+        if target["kind"] != track["kind"]:
+            return {"error": "Clips can only move between compatible lanes."}, 400
+        track["clips"].remove(c)
+        target["clips"].append(c)
+        destination = target
+    c["start"] = resolve_clip_start(destination, c.get("start", 0), clip_duration(c), c["id"])
+    save_project(proj)
+    return c, 200
+
+
+def validated_clip_update(proj, clip_id, b):
+    """Registry-only view of PUT /api/clips/:id for direct callers/tests.
+
+    Routes inspector trim/grade/transition mutations through the SAME
+    validated service the batch clients and assistants use. The HTTP handler
+    uses update_clip (full-body atomicity + single save + single undo); this
+    helper keeps its historic contract: (None, None) when the clip is unknown
+    or the body carries no registry-covered fields, (payload, 400) on
+    validation failure with the project untouched, or (result, 200) after
+    applying as ONE undo step.
+    """
+    _track, clip = operations._find_clip(proj, clip_id)
+    if clip is None:
+        return None, None  # the legacy handler answers "no such clip"
+    ops, err, code = prepare_clip_update(proj, clip_id, b)
+    if err is not None:
+        return err, code
+    if not ops:
+        return None, None
+    result, diff, apply_err = operations.apply_batch(
+        proj, ops, push_undo=push_timeline_undo)
+    if apply_err:
+        return {"error": apply_err[0]["error"], "details": apply_err}, 400
+    return {"ok": True, "validated": "operations-registry",
+            "operations": result["operations"], "diff": diff}, 200
+
+
+def split_clip_at(proj, clip_id, at):
+    """Milestone 6: atomic, validated, undo-backed clip split.
+
+    Delegates to the operations registry so the single-clip endpoint and
+    batch editing share one validated split implementation. One request
+    performs both halves, so a failure can never leave a clip half-split.
+    Returns (clip, error): clip is {"left", "right"} on success.
+    Idempotent by construction — a repeated split at the same instant lands
+    on a boundary and is rejected with a clear message.
+    """
+    return operations.split_clip(proj, clip_id, at, push_undo=push_timeline_undo)
+
+
+def inspect_range(proj, clip_id=None, at=None):
+    """Milestone 7 `inspect_range`: sanitized timeline lookup for external
+    clients. Returns ids, names and source ranges only — never paths — plus
+    the current revision so a follow-up proposal binds to the same view."""
+    clip = track = None
+    for t in proj.get("tracks", []):
+        if clip_id:
+            c = next((x for x in t.get("clips", []) if x["id"] == clip_id), None)
+            if c:
+                clip, track = c, t
+                break
+        else:
+            try:
+                pos = float(at)
+            except (TypeError, ValueError):
+                return {"error": "'at' must be a timeline second"}, 400
+            c = next((x for x in t.get("clips", [])
+                      if float(x.get("start", 0)) <= pos <
+                      float(x.get("start", 0)) + clip_duration(x)), None)
+            if c:
+                clip, track = c, t
+                break
+    if clip is None:
+        return {"error": "no clip found", "revision": project_revision(proj)}, 404
+    media = next((m for m in proj.get("media", []) if m["id"] == clip.get("mediaId")), {})
+    return {"revision": project_revision(proj),
+            "clip": {"id": clip["id"], "trackId": track.get("id"),
+                     "trackName": track.get("name"),
+                     "mediaId": clip.get("mediaId"),
+                     "mediaName": media.get("name"),
+                     "start": clip.get("start"), "in": clip.get("in"),
+                     "out": clip.get("out"),
+                     "rates": clip.get("rates"),
+                     "transition": clip.get("transition")}}, 200
+
+
+def search_project(proj, query, limit=25):
+    """Milestone 5: project-scoped search over media, subtitle cues and
+    timeline clips. Read-only navigation hints; every section is capped."""
+    q = str(query or "").strip().lower()
+    result = {"query": q, "media": [], "cues": [], "clips": []}
+    if not q:
+        return result
+    media = proj.get("media", [])
+    for m in media:
+        if q in str(m.get("name", "")).lower():
+            result["media"].append({"id": m["id"], "name": m.get("name"), "kind": m.get("kind")})
+        if len(result["media"]) >= limit:
+            break
+    for i, cue in enumerate((proj.get("subtitles") or {}).get("cues") or []):
+        if q in str(cue.get("text", "")).lower():
+            result["cues"].append({"index": i, "start": cue.get("start"),
+                                   "end": cue.get("end"), "text": cue.get("text")})
+        if len(result["cues"]) >= limit:
+            break
+    for t in proj.get("tracks", []):
+        for c in t.get("clips", []):
+            hit = next((m for m in media if m["id"] == c.get("mediaId")), None)
+            name = str((hit or {}).get("name", ""))
+            if q in name.lower() or q in str(t.get("name", "")).lower():
+                result["clips"].append({"clipId": c["id"], "trackId": t["id"],
+                                        "trackName": t.get("name"), "mediaName": name,
+                                        "start": c.get("start")})
+            if len(result["clips"]) >= limit:
+                break
+        if len(result["clips"]) >= limit:
+            break
+    # Milestone 5: fused ranked channel — SQLite FTS5 bm25 + exact-substring
+    # boost PLUS the real local visual channel (visual_index: bounded ffmpeg
+    # frame sampling, deterministic omhist-v1 descriptors, per-fingerprint
+    # cache inside the project). The visual channel degrades to an empty hit
+    # list without ffmpeg/readable media; text search never depends on it.
+    try:
+        import project_search
+        visual_hits = []
+        index = {}
+        try:
+            import visual_index
+            index, _ffmpeg = visual_index.build_index(
+                visual_entries(proj), visual_index.cache_dir_for(proj_dir(proj["slug"])))
+            names = {m["id"]: m.get("name") for m in proj.get("media", []) if m.get("id")}
+            visual_hits = visual_index.text_hits(index, q, names=names)
+            # Round-10 M5: when a LOCAL embedder is registered (never
+            # auto-loaded), add the semantic query channel; dedupe against
+            # the histogram hits per media item. Both degrade to [] offline.
+            try:
+                for hit in visual_index.semantic_hits(index, q):
+                    if not any(h.get("mediaId") == hit.get("mediaId") for h in visual_hits):
+                        visual_hits.append(hit)
+            except Exception:
+                pass
+        except Exception:
+            index, visual_hits = {}, []
+        result["results"] = project_search.search_ranked(
+            proj, q, limit=limit, visual_hits=visual_hits)
+        result["backend"] = "fts5" if project_search.fts5_available() else "substring"
+        result["visualSupported"] = bool(index)
+        result["visualModel"] = visual_index.MODEL_VERSION if index else None
+        try:
+            result["visualSemanticModel"] = visual_index.embedder_name() if index else None
+        except Exception:
+            result["visualSemanticModel"] = None
+        result["visual"] = visual_hits
+    except Exception:
+        result["results"] = []
+        result["backend"] = "substring"
+        result["visualSupported"] = False
+        result["visual"] = []
+    return result
+
+
+def visual_entries(proj):
+    """Visual-index inputs for one project: every video/image media item with
+    a resolvable source path. Missing/unreadable files are skipped downstream
+    so search never fails because media is offline."""
+    entries = []
+    for m in proj.get("media", []):
+        if m.get("kind") not in ("video", "image") or not m.get("src"):
+            continue
+        try:
+            entries.append({"mediaId": m.get("id"), "path": str(abs_media(proj, m)),
+                            "duration": m.get("duration"), "name": m.get("name")})
+        except Exception:
+            continue
+    return entries
+
+
+def sanitize_lut_color(proj, color):
+    """Validate the color payload's LUT reference (milestone 3).
+
+    Returns an error message, or None when acceptable. The LUT asset itself
+    can only come from POST /api/luts, so the stored reference must resolve
+    inside the project's luts/ folder; mutation normalizes strength.
+    """
+    if not isinstance(color, dict):
+        return None
+    lut = color.get("lut")
+    if not lut:
+        return None
+    if not isinstance(lut, dict) or not lut.get("file"):
+        return "'color.lut' must be a {file, strength} object from the LUT upload"
+    rel = str(lut["file"])
+    base = proj_dir(proj["slug"]).resolve()
+    target = (base / rel).resolve()
+    if not rel.startswith("luts/") or base not in target.parents:
+        return "LUT file must live in the project's luts/ folder"
+    if not target.is_file():
+        return "LUT file is missing from the project"
+    try:
+        lut["strength"] = max(0.0, min(1.0, float(lut.get("strength", 1.0))))
+    except (TypeError, ValueError):
+        return "LUT strength must be numeric"
+    return None
+
+
 def clip_ranges_overlap(start, duration, other):
     other_start = max(0.0, float(other.get("start", 0)))
     other_end = other_start + clip_duration(other)
@@ -5944,6 +6638,123 @@ def plugin_theme_html(html: str) -> str:
     return html[:at] + PLUGIN_THEME_SHIM + html[at:]
 
 
+# ---------------------------------------------------------------------------
+# Milestone 4: CANCELLABLE local transcription jobs (roadmap: "optional local
+# transcription ... as cancellable jobs"). The provider runs on a bounded
+# background thread, never inside the HTTP request; the editor polls for the
+# result and may cancel at any time (the CLI child is terminated, the module
+# backend stops at its next segment boundary). Jobs are project-scoped, hold
+# their cues only for review (nothing auto-saves into the project) and their
+# scratch workdir is always removed.
+transcribe_jobs = {}
+transcribe_jobs_lock = threading.Lock()
+MAX_TRANSCRIBE_JOBS = 4          # bounded background work
+TRANSCRIBE_JOB_TTL = 3600.0      # finished jobs are kept for one hour, then pruned
+
+
+def _prune_transcribe_jobs(now=None):
+    """Drop finished jobs older than TRANSCRIBE_JOB_TTL (bounded memory)."""
+    now = now if now is not None else time.time()
+    stale = [jid for jid, j in transcribe_jobs.items()
+             if j["state"] in ("done", "error", "cancelled")
+             and now - float(j.get("finished") or 0.0) > TRANSCRIBE_JOB_TTL]
+    for jid in stale:
+        del transcribe_jobs[jid]
+
+
+def _transcription_worker(job, media_path, workdir, model):
+    with transcribe_jobs_lock:  # consistent single-lock state writes (round-11 review)
+        job["state"] = "running"
+    try:
+        cues, provider = nle.transcribe_media(media_path, workdir,
+                                              provider=job["provider"],
+                                              model=model,
+                                              cancel_event=job["cancel"])
+        with transcribe_jobs_lock:
+            job["state"] = "done"
+            job["cues"] = cues
+            job["provider"] = provider
+    except RuntimeError as exc:
+        with transcribe_jobs_lock:
+            job["state"] = "cancelled" if "cancelled" in str(exc) else "error"
+            job["error"] = str(exc)
+    except Exception as exc:
+        with transcribe_jobs_lock:
+            job["state"] = "error"
+            job["error"] = str(exc)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+        with transcribe_jobs_lock:
+            job["finished"] = time.time()
+
+
+def start_transcription_job(proj, media_id, model="base"):
+    """Validate and start one cancellable transcription job. (payload, code).
+
+    404 unknown media · 503 no local provider (the honest offline fallback:
+    import SRT/VTT instead) · 429 too many concurrent jobs · 200 {jobId}.
+    """
+    m = next((x for x in proj.get("media", []) if x.get("id") == media_id), None)
+    if not m:
+        return {"error": "no such media"}, 404
+    provider = nle.find_transcriber()
+    if not provider:
+        return {"error": "no local transcription provider is installed; "
+                         "import an SRT/VTT file instead"}, 503
+    with transcribe_jobs_lock:
+        _prune_transcribe_jobs()
+        active = sum(1 for j in transcribe_jobs.values()
+                     if j["state"] in ("queued", "running"))
+        if active >= MAX_TRANSCRIBE_JOBS:
+            return {"error": f"{active} transcription jobs are already running; "
+                             "wait for one to finish or cancel it"}, 429
+        job_id = uuid.uuid4().hex[:12]
+        job = {"id": job_id, "project": proj.get("slug"), "mediaId": m["id"],
+               "state": "queued", "cues": None, "provider": provider,
+               "error": None, "cancel": threading.Event(),
+               "created": time.time(), "finished": 0.0}
+        transcribe_jobs[job_id] = job
+    media_path = abs_media(proj, m)
+    workdir = proj_uploads_dir(proj) / f"transcribe-{job_id}"
+    threading.Thread(target=_transcription_worker,
+                     args=(job, media_path, workdir, str(model or "base")),
+                     daemon=True, name=f"transcribe-{job_id}").start()
+    return {"jobId": job_id, "state": "queued"}, 200
+
+
+def _find_scoped_transcribe_job(job_id, project_slug):
+    job = transcribe_jobs.get(job_id)
+    if not job or job.get("project") != project_slug:
+        return None
+    return job
+
+
+def transcription_job_status(job_id, project_slug):
+    """(payload, code). Project-scoped: another project's job is 404."""
+    with transcribe_jobs_lock:
+        job = _find_scoped_transcribe_job(job_id, project_slug)
+        if job is None:
+            return {"error": "no such transcription job"}, 404
+        payload = {"jobId": job_id, "state": job["state"], "error": job["error"]}
+        if job["state"] == "done":
+            payload["cues"] = job["cues"]
+            payload["provider"] = job["provider"]
+        return payload, 200
+
+
+def cancel_transcription_job(job_id, project_slug):
+    """Request cancellation. (payload, code). Already-finished jobs report
+    their final state; another project's job is 404."""
+    with transcribe_jobs_lock:
+        job = _find_scoped_transcribe_job(job_id, project_slug)
+        if job is None:
+            return {"error": "no such transcription job"}, 404
+        if job["state"] in ("queued", "running"):
+            job["cancel"].set()
+            return {"ok": True, "state": "cancelling"}, 200
+        return {"ok": True, "state": job["state"]}, 200
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -6057,10 +6868,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p == "/Preview":
             return self._serve_file(ROOT / "program-output.html", "text/html; charset=utf-8")
-        if p.startswith("/media/") or p.startswith("/uploads/"):
+        if p.startswith("/media/") or p.startswith("/uploads/") or p.startswith("/luts/"):
             # media lives inside the active project folder
             base = proj_dir(load_project()["slug"]).resolve()
-            bucket = "media" if p.startswith("/media/") else "uploads"
+            bucket = "media" if p.startswith("/media/") else ("uploads" if p.startswith("/uploads/") else "luts")
             media_root = (base / bucket).resolve()
             f = (media_root / p[len(bucket) + 2:]).resolve()
             if f != media_root and media_root not in f.parents:
@@ -6179,6 +6990,66 @@ class Handler(BaseHTTPRequestHandler):
                                "max_references": MAX_REFERENCES})
         if p == "/api/projects":
             return self._json({"projects": list_projects(), "active": active_slug()})
+        if p == "/api/inspect":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            with lock:
+                proj = load_project()
+                payload, code = inspect_range(
+                    proj, clip_id=(qs.get("clipId") or [None])[0],
+                    at=(qs.get("at") or [None])[0])
+            return self._json(payload, code)
+        mp_proposal = re.match(r"^/api/proposals/([A-Fa-f0-9]{8,64})$", p)
+        if mp_proposal:
+            with lock:
+                payload, code = proposal_view(load_project(), mp_proposal.group(1))
+            return self._json(payload, code)
+        if p == "/api/revision":
+            with lock:
+                proj = load_project()
+            return self._json({"revision": project_revision(proj)})
+
+        if p == "/api/subtitles":
+            with lock:
+                proj = load_project()
+            sub = proj.get("subtitles") or {}
+            support = nle.subtitle_support()
+            return self._json({"cues": sub.get("cues") or [],
+                               "burnIn": bool(sub.get("burnIn")),
+                               "style": sub.get("style") or "",
+                               "transcriber": nle.find_transcriber(),
+                               "burnInSupport": support})
+        mtr_status = re.match(r"^/api/subtitles/transcribe/([\w-]+)$", p)
+        if mtr_status:
+            # Poll a transcription job: {jobId, state, cues?, provider?, error?}
+            with lock:
+                proj = load_project()
+            payload, code = transcription_job_status(mtr_status.group(1), proj.get("slug"))
+            return self._json(payload, code)
+        if p == "/api/search":
+            # Milestone 5: project-scoped search over media, subtitle cues and
+            # timeline clips. Read-only; results are navigation hints.
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            q = (qs.get("q") or [""])[0].strip().lower()
+            with lock:
+                proj = load_project()
+            return self._json(search_project(proj, q))
+        if p == "/api/subtitles/export":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            fmt = (qs.get("format") or ["srt"])[0].lower()
+            if fmt not in ("srt", "vtt"):
+                return self._json({"error": "format must be srt or vtt"}, 400)
+            with lock:
+                proj = load_project()
+            cues = nle.validate_cues((proj.get("subtitles") or {}).get("cues")) or []
+            body = nle.cues_to_subtitle_text(cues, fmt).encode("utf-8")
+            slug = proj.get("slug", "project")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/" + ("plain" if fmt == "srt" else "vtt") + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Disposition", f'attachment; filename="{slug}.{fmt}"')
+            self.end_headers()
+            self.wfile.write(body)
+            return
         mpc = re.match(r"^/api/projects/([\w-]+)/cover$", p)
         if mpc:
             f = project_cover_path(mpc.group(1))
@@ -6255,6 +7126,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(plugin_registry.update(plugin_settings.group(1), settings=body["settings"]))
             except PluginError as exc:
                 return self._json({"error": str(exc)}, 403)
+        if p == "/api/filmstrip":
+            b = self._body()
+            with lock:
+                project = load_project()
+                m = next((x for x in project.get("media", []) if x.get("id") == b.get("mediaId")), None)
+                if not m:
+                    return self._json({"error": "no such media"}, 404)
+                try:
+                    width = max(48, min(512, int(b.get("width") or 160)))
+                except (TypeError, ValueError):
+                    width = 160
+                result = filmstrip_cache.get(project, m, b.get("times") or [], width)
+            return self._json(result)
         if p == "/api/models/install":
             b = self._body()
             component = str(b.get("component") or "")
@@ -6570,6 +7454,72 @@ class Handler(BaseHTTPRequestHandler):
                     m["thumb"] = thumb_url
                 save_project(proj)
             return self._json(m)
+
+        if p == "/api/luts":
+            # Milestone 3: LUT upload. Bytes arrive raw; the filename rides in
+            # X-File-Name (URL-encoded, same convention as /api/upload).
+            n = int(self.headers.get("Content-Length") or 0)
+            data = self.rfile.read(n)
+            raw_name = self.headers.get("X-File-Name", "lut.cube")
+            try:
+                name = urllib.parse.unquote(raw_name)
+            except Exception:
+                name = raw_name
+            if not name.lower().endswith(".cube"):
+                return self._json({"error": "only .cube 3D LUT files are supported"}, 400)
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                return self._json({"error": "LUT file must be UTF-8 text (.cube)"}, 400)
+            with lock:
+                tmp = proj_uploads_dir(proj) / f"lut-{uuid.uuid4().hex[:8]}.cube"
+                tmp.write_text(text)
+                try:
+                    meta = nle.register_lut(proj_dir(proj["slug"]), tmp)
+                except nle.CubeError as exc:
+                    return self._json({"error": str(exc)}, 400)
+                finally:
+                    tmp.unlink(missing_ok=True)
+                save_project(proj)
+            return self._json({"name": Path(name).stem, **meta})
+
+        if p == "/api/subtitles/import":
+            # paste/upload an SRT or VTT; validated cues come back for review
+            # before the editor saves them via PUT /api/subtitles.
+            b = self._body()
+            fmt = str(b.get("format") or "").lower()
+            text = str(b.get("text") or "")
+            if fmt == "auto":
+                fmt = "vtt" if text.lstrip().startswith("WEBVTT") else "srt"
+            if fmt not in ("srt", "vtt"):
+                return self._json({"error": "format must be srt, vtt or auto"}, 400)
+            cues = nle.parse_subtitle_text(text, fmt)
+            if not cues:
+                return self._json({"error": "no cues found in the pasted subtitles"}, 400)
+            return self._json({"cues": cues[:2000], "format": fmt})
+
+        mtr_cancel = re.match(r"^/api/subtitles/transcribe/([\w-]+)/cancel$", p)
+        if mtr_cancel:
+            # Cancellable-job contract (roadmap M4): flag the job's cancel
+            # event; the worker terminates the provider child / stops at the
+            # next segment and the job settles in state "cancelled".
+            with lock:
+                proj = load_project()
+            payload, code = cancel_transcription_job(mtr_cancel.group(1), proj.get("slug"))
+            return self._json(payload, code)
+
+        if p == "/api/subtitles/transcribe":
+            # OPTIONAL local transcription as a CANCELLABLE JOB. Never blocks
+            # editing: returns {jobId} immediately; the editor polls
+            # GET /api/subtitles/transcribe/<jobId> for cues and may POST
+            # .../cancel. Without a local provider this answers 503 and the
+            # SRT/VTT import path remains the supported offline workflow.
+            b = self._body()
+            with lock:
+                proj = load_project()
+            payload, code = start_transcription_job(proj, b.get("mediaId"),
+                                                    str(b.get("model") or "base"))
+            return self._json(payload, code)
 
         if p == "/api/characters":
             b = self._body()
@@ -7130,10 +8080,51 @@ class Handler(BaseHTTPRequestHandler):
                     "transition": b.get("transition", {"type": "cut", "dur": 0.0}),
                     "muted": bool(b.get("muted", False)),
                     "detached": bool(b.get("detached", False))}
+            if clip.get("color"):
+                err = sanitize_lut_color(proj, clip["color"])
+                if err:
+                    return self._json({"error": err}, 400)
+            if "rates" in b:
+                rates = sanitize_rates(b.get("rates"))
+                if rates is None:
+                    return self._json({"error": "'rates' must be a list of {at, rate} points"}, 400)
+                if rates:
+                    clip["rates"] = rates
             clip["start"] = resolve_clip_start(track, clip["start"], clip_duration(clip))
             track["clips"].append(clip)
             save_project(proj)
             return self._json(clip)
+
+        ms2 = re.match(r"^/api/clips/([\w-]+)/split$", p)
+        if ms2:
+            b = self._body()
+            with lock:
+                if "expectRevision" in b and str(b.get("expectRevision")) != project_revision(proj):
+                    return self._json({"error": "project revision changed since the client last read it",
+                                       "revision": project_revision(proj)}, 409)
+                result, err = split_clip_at(proj, ms2.group(1), b.get("at"))
+                if result:
+                    save_project(proj)
+            if err:
+                return self._json({"error": err}, 400)
+            return self._json({"ok": True, **result})
+
+        if p == "/api/batch":
+            with lock:
+                payload, code = batch_edit(proj, self._body())
+            return self._json(payload, code)
+
+        # Milestone 7 write consent: propose a validated batch for approval,
+        # then apply the approved (expiring, revision-bound) proposal.
+        if p == "/api/proposals":
+            with lock:
+                payload, code = create_proposal(proj, self._body())
+            return self._json(payload, code)
+        mp_apply = re.match(r"^/api/proposals/([A-Fa-f0-9]{8,64})/apply$", p)
+        if mp_apply:
+            with lock:
+                payload, code = apply_proposal(proj, mp_apply.group(1))
+            return self._json(payload, code)
 
         if p == "/api/freeze":
             b = self._body()
@@ -7198,6 +8189,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": str(e)}, 404)
         with lock:
             proj = load_project()
+            if p == "/api/subtitles":
+                if "expectRevision" in b and str(b.get("expectRevision")) != project_revision(proj):
+                    return self._json({"error": "project revision changed since the client last read it",
+                                       "revision": project_revision(proj)}, 409)
+                cues = nle.validate_cues(b.get("cues", []))
+                if cues is None:
+                    return self._json({"error": "'cues' must be a list of {start, end, text} with end > start and non-empty text"}, 400)
+                burn = bool(b.get("burnIn", False))
+                if burn:
+                    support = nle.subtitle_support()
+                    if not support["available"]:
+                        return self._json({"error": support["reason"]}, 409)
+                style = str(b.get("style") or "")[:200]
+                push_timeline_undo(proj)
+                proj["subtitles"] = {"cues": [{"id": uuid.uuid4().hex[:8], **cue} for cue in cues],
+                                     "burnIn": burn, "style": style}
+                save_project(proj)
+                return self._json({"ok": True, "count": len(cues)})
             if re.match(r"^/api/(?:clips|tracks)/[\w-]+$", p):
                 push_timeline_undo(proj)
             # scene updates
@@ -7298,49 +8307,12 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json({"error": str(error)}, 409)
                 save_project(proj)
                 return self._json(m)
-            # clip updates
+            # clip updates — one validated, undoable, single-save operation
+            # (round-7 atomicity fix: all fields validated before any write).
             mc = re.match(r"^/api/clips/([\w-]+)$", p)
             if mc:
-                cid = mc.group(1)
-                for t in proj["tracks"]:
-                    c = next((x for x in t["clips"] if x["id"] == cid), None)
-                    if c:
-                        destination = t
-                        if "removeMagiaEffects" in b:
-                            categories = b["removeMagiaEffects"]
-                            if not isinstance(categories, list) or any(key not in MAGIA_CATEGORY_KEYS for key in categories):
-                                return self._json({"error": "Unknown effect category"}, 400)
-                            restore_magia_effects(c, categories)
-                        for k in ("start", "in", "out", "zoom", "position", "muted", "detached", "audioClipId", "audioFade", "audioProcessing", "volume"):
-                            if k in b:
-                                c[k] = b[k]
-                        if "motion" in b:
-                            c["motion"] = b["motion"]
-                        if "transformLayers" in b:
-                            c["transformLayers"] = b["transformLayers"]
-                        if "keyframes" in b:
-                            c["keyframes"] = b["keyframes"]
-                        if "color" in b:
-                            c["color"] = b["color"]
-                        if "blur" in b:
-                            c["blur"] = b["blur"]
-                        if "mask" in b:
-                            c["mask"] = b["mask"]
-                        if "transition" in b:
-                            c["transition"] = b["transition"]
-                        if "trackId" in b and b["trackId"] != t["id"]:
-                            target = next((x for x in proj["tracks"] if x["id"] == b["trackId"]), None)
-                            if not target:
-                                return self._json({"error": "no such target track"}, 404)
-                            if target["kind"] != t["kind"]:
-                                return self._json({"error": "Clips can only move between compatible lanes."}, 400)
-                            t["clips"].remove(c)
-                            target["clips"].append(c)
-                            destination = target
-                        c["start"] = resolve_clip_start(destination, c.get("start", 0), clip_duration(c), c["id"])
-                        save_project(proj)
-                        return self._json(c)
-                return self._json({"error": "no such clip"}, 404)
+                payload, code = update_clip(proj, mc.group(1), b)
+                return self._json(payload, code)
         self._json({"error": "not found"}, 404)
 
     def do_DELETE(self):

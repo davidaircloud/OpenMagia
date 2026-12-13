@@ -1,4 +1,7 @@
 # generated / machine-specific
+# worker/agent runtime scratch: managed ffmpeg, captured browser libs,
+# reproduction output and logs — never part of the tracked app
+scratch/
 config.json
 data/
 media/
