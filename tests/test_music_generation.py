@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import ace_music
 import server
 import yue_prompts as yue
 import yue_worker
@@ -22,6 +23,30 @@ LYRICS = ("# Kettle Season\n"
           "[Chorus]\n"
           "Stay a while, the road can wait\n"
           "Morning can have half of me")
+
+
+class PinnedMusicSelection(unittest.TestCase):
+    """Make YuE contract tests independent of which music backend the machine has.
+
+    server.py loads data/model-sources.json into `_saved_model_sources` at
+    import, and clamp_music_params / music_request_from_scene / yue_music_state
+    branch on the saved `music_model`. A machine with ACE Music as the active
+    music backend therefore used to route every YuE scene test through the ACE
+    branch (reproduced: the canonical suite's 4 failures + 5 errors). Tests
+    that assert YuE behaviour pin the selection explicitly instead of
+    inheriting the host's; AceMusicSelection below asserts the ACE behaviour
+    the same way.
+    """
+    def setUp(self):
+        patcher = mock.patch.dict(server._saved_model_sources, {"music_model": "yue2"}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # A real installed runtime measures its device through a background
+        # `yue2 doctor` probe; the device string is irrelevant to these
+        # contracts, so stub the probe rather than depend on the install.
+        device = mock.patch.object(server, "yue_local_device", return_value="")
+        device.start()
+        self.addCleanup(device.stop)
 
 
 class PromptDuration(unittest.TestCase):
@@ -193,7 +218,7 @@ class RequestCompiler(unittest.TestCase):
             self.assertEqual(61.5, checked["nominal_duration_seconds"])
 
 
-class ParamsAndScene(unittest.TestCase):
+class ParamsAndScene(PinnedMusicSelection):
     def test_worker_passes_adapter_to_checked_yue_entrypoint(self):
         with tempfile.TemporaryDirectory() as td:
             args = SimpleNamespace(device="cpu", command="python checked.py", yue_cli="",
@@ -328,7 +353,7 @@ class ParamsAndScene(unittest.TestCase):
         self.assertFalse(compiled["audit"]["instrumental"])
 
 
-class Registry(unittest.TestCase):
+class Registry(PinnedMusicSelection):
     def test_music_backend_declares_its_medium(self):
         backend = next(item for item in server.MODEL_BACKENDS if item["id"] == "yue2")
         self.assertEqual(backend["media"], "music")
@@ -395,7 +420,62 @@ class Registry(unittest.TestCase):
         self.assertIn('[data-clip-panel="clip"]>.field>.btn', css)
 
 
-class Skills(unittest.TestCase):
+class AceMusicSelection(unittest.TestCase):
+    """ACE Music is a supported music backend, so its own contract gets explicit
+    coverage instead of being an accidental environment variable of the YuE
+    tests. Everything here selects the ACE backend on purpose."""
+    def setUp(self):
+        patcher = mock.patch.dict(server._saved_model_sources, {"music_model": "ace-music"}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_ace_selection_clamps_its_own_params_and_still_drops_video_knobs(self):
+        clamped = server.clamp_music_params({"music_model": "ace-music", "lyrics": "la la",
+                                             "duration_seconds": 9999, "frames": 56, "steps": 20})
+        self.assertEqual("ace-music", clamped["music_model"])
+        self.assertEqual(600, clamped["duration_seconds"])   # runtime ceiling, not a dropped knob
+        self.assertNotIn("frames", clamped)
+        self.assertNotIn("steps", clamped)
+        defaulted = server.clamp_music_params({"lyrics": "la la"})
+        self.assertEqual("ace-music", defaulted["music_model"])   # saved selection drives the default
+        self.assertEqual(30, defaulted["duration_seconds"])
+
+    def test_ace_scene_compile_carries_only_the_fields_ace_accepts(self):
+        scene = {"id": "ace1", "name": "Halo", "prompt": "dreamy synth ballad",
+                 "params": server.clamp_music_params({"lyrics": "[Verse]\\nla la"})}
+        compiled = server.music_request_from_scene(scene)
+        self.assertEqual({"style": "dreamy synth ballad", "lyrics": "[Verse]\\nla la", "seed": 42},
+                         compiled["request"])
+        # Honest minimalism: no YuE-only fields are smuggled into an ACE request.
+        self.assertNotIn("adapter", compiled["request"])
+        self.assertNotIn("min_duration_seconds", compiled["request"])
+        self.assertNotIn("cot", compiled["request"])
+
+    def test_ace_rejects_a_yue_lora_or_supplied_score(self):
+        lora_scene = {"id": "ace2", "name": "x", "prompt": "pop",
+                      "params": server.clamp_music_params({"lyrics": "la la", "lora_id": "lora-abc"})}
+        with self.assertRaisesRegex(ValueError, "Clear the supplied score and YuE adapter to use ACE Music."):
+            server.music_request_from_scene(lora_scene)
+        score_scene = {"id": "ace3", "name": "x", "prompt": "pop",
+                       "params": server.clamp_music_params({"lyrics": "la la", "abc": "X:1\\nM:4/4"})}
+        with self.assertRaisesRegex(ValueError, "Clear the supplied score and YuE adapter to use ACE Music."):
+            server.music_request_from_scene(score_scene)
+
+    def test_ace_state_reports_the_ace_backend_not_the_yue_unsupported_list(self):
+        installed = {"ready": True, "present": True, "installed": True,
+                     "name": ace_music.NAME, "path": "/managed/ace"}
+        with mock.patch.object(ace_music, "state", return_value=dict(installed)):
+            state = server.yue_music_state(force=True)
+        self.assertEqual(ace_music.NAME, state["model"])
+        self.assertTrue(state["ready"])
+        self.assertEqual([], state["unsupported"])   # ACE does have a duration control
+        with mock.patch.object(ace_music, "state",
+                               return_value={**installed, "ready": False, "installed": False}):
+            missing = server.yue_music_state(force=True)
+        self.assertFalse(missing["ready"])
+
+
+class Skills(PinnedMusicSelection):
     def test_music_skills_exist_with_contracts(self):
         music = [item for item in server.skill_catalog() if item.get("type") == "music"]
         self.assertEqual({item["id"] for item in music},
