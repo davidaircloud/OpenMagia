@@ -158,7 +158,6 @@ async function refresh(force = false) {
     await loadSkillCatalog();
     engine = s.engine || {}; delete s.engine;
     state = s;
-    refreshSubtitleOverlay();
     applyProjectLayout();
     if ($('#undoBtn')) $('#undoBtn').disabled = !engine.can_undo;
     if (playTime > timelineEnd()) playTime = timelineEnd();
@@ -371,71 +370,14 @@ function pixelBoxBlur(canvas,amount){
   for(let x=0;x<w;x++)for(let channel=0;channel<4;channel++){let sum=0;for(let k=-r;k<=r;k++)sum+=tmp[(clamp(k,0,h-1)*w+x)*4+channel];for(let y=0;y<h;y++){dst[(y*w+x)*4+channel]=sum/span;sum-=tmp[(clamp(y-r,0,h-1)*w+x)*4+channel];sum+=tmp[(clamp(y+r+1,0,h-1)*w+x)*4+channel];}}
   image.data.set(dst);ctx.putImageData(image,0,0);
 }
-/* Milestone 3 — browser-side LUT parity with ffmpeg lut3d (trilinear).
-   .cube data rows are ordered red-fastest: index = ((b*size + g)*size + r)*3. */
-const lutDataCache=new Map();
-function parseCube(text){
-  const lines=String(text||'').split(/\r?\n/);let size=null,dmin=0,dmax=1;const rows=[];
-  for(const raw of lines){const line=raw.trim();if(!line||line[0]==='#')continue;const parts=line.split(/\s+/),head=parts[0].toLowerCase();
-    if(head==='title')continue;
-    if(head==='domain_min'){dmin=parseFloat(parts[1]);continue;}
-    if(head==='domain_max'){dmax=parseFloat(parts[1]);continue;}
-    if(head==='lut_3d_size'){size=parseInt(parts[1],10);continue;}
-    const v=parseFloat(parts[0]),g=parseFloat(parts[1]),b=parseFloat(parts[2]);
-    if(![v,g,b].every(Number.isFinite))throw new Error('malformed .cube row');
-    rows.push(v,g,b);}
-  if(!size||size<2||size>64)throw new Error('unsupported .cube size');
-  if(rows.length!==size*size*size*3)throw new Error('incomplete .cube data');
-  if(!(dmax>dmin))throw new Error('bad .cube domain');
-  return {size,min:dmin,max:dmax,data:new Float32Array(rows)};
-}
-function lutSampleCube(cube,x,y,z){
-  // x,y,z in 0..1 over the LUT domain; trilinear interpolation.
-  const s=cube.size,span=Math.max(1e-6,cube.max-cube.min);
-  // pixel 0..1 spans the LUT domain exactly, as ffmpeg lut3d assumes
-  const toGrid=v=>clamp(v,0,1)*(s-1);
-  const gx=toGrid(x),gy=toGrid(y),gz=toGrid(z);
-  const x0=Math.floor(gx),y0=Math.floor(gy),z0=Math.floor(gz);
-  const x1=Math.min(s-1,x0+1),y1=Math.min(s-1,y0+1),z1=Math.min(s-1,z0+1);
-  const fx=gx-x0,fy=gy-y0,fz=gz-z0,i=(r,g,b)=>((b*s+g)*s+r)*3;
-  const out=[];
-  for(let ch=0;ch<3;ch++){
-    const c00=cube.data[i(x0,y0,z0)+ch]*(1-fx)+cube.data[i(x1,y0,z0)+ch]*fx;
-    const c10=cube.data[i(x0,y1,z0)+ch]*(1-fx)+cube.data[i(x1,y1,z0)+ch]*fx;
-    const c01=cube.data[i(x0,y0,z1)+ch]*(1-fx)+cube.data[i(x1,y0,z1)+ch]*fx;
-    const c11=cube.data[i(x0,y1,z1)+ch]*(1-fx)+cube.data[i(x1,y1,z1)+ch]*fx;
-    out.push((c00*(1-fy)+c10*fy)*(1-fz)+(c01*(1-fy)+c11*fy)*fz);
-  }
-  return out;
-}
-function clipLut(c){const l=(c.color||{}).lut;return l&&l.file&&+(((l.strength==null)?1:l.strength))>0?l:null;}
-function hasLut(c){return !!clipLut(c);}
-function ensureLut(lut){
-  // fetch+parse once per file; the redraw when data lands keeps preview live
-  if(!lut||!lut.file||lutDataCache.has(lut.file))return;
-  lutDataCache.set(lut.file,undefined);
-  fetch('/'+lut.file).then(res=>res.ok?res.text():Promise.reject(new Error(String(res.status)))).then(text=>{lutDataCache.set(lut.file,parseCube(text));if(typeof drawNow==='function')drawNow();}).catch(()=>{lutDataCache.set(lut.file,null);console.warn('LUT unavailable',lut.file);});
-}
-function pixelApplyLutClip(canvas,c){
-  const lut=clipLut(c);if(!lut)return;
-  ensureLut(lut);
-  const cube=lutDataCache.get(lut.file);
-  if(!cube)return;
-  const strength=clamp(+((lut.strength==null)?1:lut.strength),0,1);
-  const image=colorLayerCtx.getImageData(0,0,canvas.width,canvas.height),d=image.data;
-  for(let i=0;i<d.length;i+=4){if(!d[i+3])continue;
-    const rgb=lutSampleCube(cube,d[i]/255,d[i+1]/255,d[i+2]/255);
-    for(let ch=0;ch<3;ch++)d[i+ch]=d[i+ch]*(1-strength)+clamp(rgb[ch],0,1)*255*strength;}
-  colorLayerCtx.putImageData(image,0,0);
-}
 function drawClipCover(ctx,c,el,motion){
   const pos=c.position||{},dx=(+pos.x||0)*state.canvas.width/100,dy=(+pos.y||0)*state.canvas.height/100;
   const hasBlur=!!(c.blur&&c.blur.enabled!==false&&+c.blur.amount>0),hasMask=!!(c.mask&&c.mask.enabled!==false&&c.mask.type&&c.mask.type!=='none');
-  if((!hasColorCorrection(c)&&!hasBlur&&!hasMask&&!hasLut(c))||((hasColorCorrection(c)||hasBlur)&&supportsNativeCanvasFilter()&&!hasMask&&!hasLut(c))){ctx.save();ctx.filter=clipCanvasFilter(c);ctx.translate(dx,dy);drawCover(ctx,el,motion.zoom,state.canvas,motion.center);ctx.restore();return;}
+  if((!hasColorCorrection(c)&&!hasBlur&&!hasMask)||((hasColorCorrection(c)||hasBlur)&&supportsNativeCanvasFilter()&&!hasMask)){ctx.save();ctx.filter=clipCanvasFilter(c);ctx.translate(dx,dy);drawCover(ctx,el,motion.zoom,state.canvas,motion.center);ctx.restore();return;}
   if(!colorLayerCanvas){colorLayerCanvas=document.createElement('canvas');colorLayerCtx=colorLayerCanvas.getContext('2d',{willReadFrequently:true});}
   if(colorLayerCanvas.width!==state.canvas.width||colorLayerCanvas.height!==state.canvas.height){colorLayerCanvas.width=state.canvas.width;colorLayerCanvas.height=state.canvas.height;}
   colorLayerCtx.clearRect(0,0,colorLayerCanvas.width,colorLayerCanvas.height);colorLayerCtx.save();colorLayerCtx.filter=clipCanvasFilter(c);colorLayerCtx.translate(dx,dy);drawCover(colorLayerCtx,el,motion.zoom,state.canvas,motion.center);colorLayerCtx.restore();
-  try{const nativeFilters=supportsNativeCanvasFilter();if(hasColorCorrection(c)&&!nativeFilters)pixelColorCorrect(colorLayerCanvas,c);if(hasLut(c))pixelApplyLutClip(colorLayerCanvas,c);if(hasBlur&&!nativeFilters)pixelBoxBlur(colorLayerCanvas,c.blur.amount);if(hasMask)applyCanvasMask(colorLayerCtx,c.mask,colorLayerCanvas.width,colorLayerCanvas.height);ctx.drawImage(colorLayerCanvas,0,0);}catch(error){console.warn('clip effect preview',error);ctx.save();ctx.translate(dx,dy);drawCover(ctx,el,motion.zoom,state.canvas,motion.center);ctx.restore();}
+  try{const nativeFilters=supportsNativeCanvasFilter();if(hasColorCorrection(c)&&!nativeFilters)pixelColorCorrect(colorLayerCanvas,c);if(hasBlur&&!nativeFilters)pixelBoxBlur(colorLayerCanvas,c.blur.amount);if(hasMask)applyCanvasMask(colorLayerCtx,c.mask,colorLayerCanvas.width,colorLayerCanvas.height);ctx.drawImage(colorLayerCanvas,0,0);}catch(error){console.warn('clip effect preview',error);ctx.save();ctx.translate(dx,dy);drawCover(ctx,el,motion.zoom,state.canvas,motion.center);ctx.restore();}
 }
 function maskSettings(c){return {enabled:true,type:'none',x:50,y:50,width:70,height:70,invert:false,...(c.mask||{})};}
 function applyCanvasMask(ctx,mask,W,H){
@@ -574,33 +516,7 @@ function drawFrame(t) {
   const base = vtracks.slice().reverse().find(x => x.clips.length) || null;
   if (base) drawBaseTrack(ctx, base, t);
   for (let i = vtracks.length - 1; i >= 0; i--) if (vtracks[i] !== base) drawOverlayTrack(ctx, vtracks[i], t);
-  drawSubtitleOverlay(ctx, t);
   renderPreviewTransform();
-}
-/* Milestone 4: burn-in parity — preview paints the active cue with the same
-   cue model the export writes, bottom-centered like the default libass style. */
-const subtitlesOverlay = { cues: [], burnIn: false };
-function drawSubtitleOverlay(ctx, t) {
-  const cue = subtitlesOverlay.cues.find(c => t >= c.start - 1e-6 && t < c.end);
-  if (!cue) return;
-  const W = ctx.canvas.width, H = ctx.canvas.height;
-  const size = Math.max(14, Math.round(W * 0.045));
-  ctx.save();
-  ctx.font = `600 ${size}px system-ui, -apple-system, sans-serif`;
-  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
-  ctx.fillStyle = '#fff'; ctx.strokeStyle = 'rgba(0,0,0,.85)'; ctx.lineWidth = Math.max(2, size / 10);
-  ctx.lineJoin = 'round';
-  const lines = String(cue.text).split('\n');
-  const lineHeight = size * 1.25;
-  let y = H - Math.round(H * 0.06) - (lines.length - 1) * lineHeight;
-  for (const line of lines) { ctx.strokeText(line, W / 2, y); ctx.fillText(line, W / 2, y); y += lineHeight; }
-  ctx.restore();
-}
-async function refreshSubtitleOverlay() {
-  try {
-    const data = await api('/api/subtitles');
-    subtitlesOverlay.cues = data.cues || []; subtitlesOverlay.burnIn = !!data.burnIn;
-  } catch (error) { /* overlay is best-effort */ }
 }
 
 function previewTransformGeometry(c) {
@@ -674,7 +590,7 @@ function drawBaseTrack(ctx, base, t) {
   if(index<0)return;
   const cur=clips[index],prev=clips[index-1],media=mediaById(cur.mediaId);if(!media)return;
   const local=t-cur.start,duration=cur.out-cur.in,el=getVideoEl(media,cur.id);
-  seek(el,clipSourceTime(cur,t));
+  seek(el,cur.in+local);
   const rawIncoming=()=>drawClipCover(ctx,cur,el,clipMotion(cur,local));
   const start=enabledTransitions(cur,'start')[0],end=enabledTransitions(cur,'end')[0];
   const td=start?Math.min(duration,+start.dur):0,ed=end?Math.min(duration,+end.dur):0;
@@ -694,7 +610,7 @@ function drawOverlayTrack(ctx,tr,t){
   for(const c of tr.clips){
     const local=t-c.start,d=c.out-c.in;if(local<0||local>=d)continue;
     const m=mediaById(c.mediaId);if(!m)continue;
-    const el=getVideoEl(m,c.id);seek(el,clipSourceTime(c,t));
+    const el=getVideoEl(m,c.id);seek(el,c.in+local);
     const draw=()=>drawClipCover(ctx,c,el,clipMotion(c,local));
     const start=enabledTransitions(c,'start')[0],end=enabledTransitions(c,'end')[0];
     const sd=start?Math.min(d,+start.dur):0,ed=end?Math.min(d,+end.dur):0;
@@ -724,9 +640,7 @@ function audioSources(t) {
       if(fadeOut>0)gain=Math.min(gain,(d-localT)/fadeOut);
       gain*=clamp(Number.isFinite(+c.volume)?+c.volume:1,0,2);
       const on = !globalMute && !tr.muted && !c.muted && !c.detached;
-      // Rate-curve aware source position; preview plays the source at natural
-      // speed (export applies pitch-preserving atempo), matching position.
-      out.push({ clipId:c.id, mediaId: c.mediaId, pos: clipSourceTime(c,t), gain, on });
+      out.push({ clipId:c.id, mediaId: c.mediaId, pos: c.in + localT, gain, on });
     }
   }
   for (const tr of state.tracks.filter(x => x.kind === 'audio')) {
@@ -737,7 +651,7 @@ function audioSources(t) {
       let gain=1;if(fadeIn>0)gain=Math.min(gain,localT/fadeIn);if(fadeOut>0)gain=Math.min(gain,(d-localT)/fadeOut);
       gain*=clamp(Number.isFinite(+c.volume)?+c.volume:1,0,2);
       const on = !globalMute && !tr.muted && !c.muted;
-      out.push({ clipId:c.id, mediaId: c.mediaId, pos: clipSourceTime(c,t), gain, on });
+      out.push({ clipId:c.id, mediaId: c.mediaId, pos: c.in + localT, gain, on });
     }
   }
   return out;
@@ -946,7 +860,6 @@ function renderTimeline() {
     row.appendChild(lane); rows.appendChild(row);
   }
   updatePlayhead();
-  scheduleFilmstrips();
 }
 
 function beginLaneHeaderResize(e){
@@ -1009,9 +922,6 @@ function renderClip(tr, c) {
   el.style.left = (c.start * pxPerSec) + 'px'; // lane-relative (header already offsets the lane)
   el.style.width = Math.max(6, (c.out - c.in) * pxPerSec) + 'px';
   if (sel && sel.type === 'clip' && sel.id === c.id) el.classList.add('sel');
-  // Cached filmstrip tiles sit behind the title, selection border and trim
-  // handles (see the timeline filmstrip block below renderClip).
-  if (tr.kind !== 'audio' && m && m.kind === 'video' && !c.detached) el.appendChild(div('filmstrip'));
   if (transitionItems(c).some(x=>x.enabled!==false)) { const b = div('trbadge'); el.appendChild(b); }
   if (c.muted) { const mf = div('mflag'); mf.textContent = 'M'; el.appendChild(mf); }
   const body = div('body');
@@ -1069,122 +979,6 @@ function renderClip(tr, c) {
   // the media + timeline label; other clips rename their media)
   el.addEventListener('dblclick', (e) => { e.preventDefault(); renameClip(c, m); });
   return el;
-}
-
-/* ---- Timeline filmstrips (milestone 1) ----
- * Cached visible-range tiles sampled at source-time bucket centers. Samples
- * are reused across scroll, zoom, split and re-render; every network response
- * carries the request token issued when the pass started, so a response that
- * lands after a newer pass (or after the clip element was rebuilt) is
- * discarded instead of painting stale frames.
- * Painting is plan-driven: the painter draws only the slots produced by the
- * current filmstripPlan (visible interval plus bounded overscan), each served
- * by its nearest cached sample, so accumulated cache history can never add
- * extra images — narrow clips always render exactly one frame.
- */
-const FILM_TILE_PX=72,FILM_MAX_TILES=40,FILM_NARROW_PX=48,FILM_BUCKET=0.05,FILM_WIDTH=160,FILM_POLL_MS=450,FILM_MAX_POLLS=40,FILM_OVERSCAN_PX=80;
-let filmstripStore={},filmstripReq=0,filmstripTimer=0;
-function filmstripKey(m){return (m.id||'')+'|'+(m.asset_uid||'')+'|'+(m.src||'');}
-function filmBucket(t){return (Math.round(t/FILM_BUCKET)*FILM_BUCKET).toFixed(3);}
-// Source time for a timeline second inside this clip. Optional `rates`
-// ([{at,rate}] in timeline seconds from the clip start, anchored to source-in)
-// define a piecewise-linear speed curve; empty rates preserve 1:1 playback.
-// This mirrors nle._rate_points/source_time_at exactly, so preview, filmstrip
-// tiles, audio positions and export all agree. Rate is clamped to the same
-// bounds as the server (RATE_MIN..RATE_MAX).
-const RATE_MIN=0.05,RATE_MAX=8;
-function ratePoints(c){const pts=[];for(const p of (c&&c.rates)||[]){if(!p)continue;const at=+p.at,rate=+p.rate;if(!Number.isFinite(at)||at<0||!Number.isFinite(rate))continue;pts.push([at,Math.max(RATE_MIN,Math.min(RATE_MAX,rate))]);}pts.sort((a,b)=>a[0]-b[0]);const out=[];for(const[at,rate]of pts){if(out.length&&out[out.length-1][0]===at)out[out.length-1]=[at,rate];else out.push([at,rate]);}return out;}
-function rateAt(c,localT){const pts=ratePoints(c);if(!pts.length)return 1;localT=Math.max(0,localT);if(localT<=pts[0][0])return pts[0][1];for(let i=0;i<pts.length-1;i++){const[t0,r0]=pts[i],[t1,r1]=pts[i+1];if(localT<=t1)return t1<=t0?r1:r0+(r1-r0)*(localT-t0)/(t1-t0);}return pts[pts.length-1][1];}
-function sourceOffset(c,local){local=Math.max(0,local);const pts=ratePoints(c);if(!pts.length)return local;const segs=[];if(pts[0][0]>0)segs.push([0,pts[0][0],pts[0][1],pts[0][1]]);for(let i=0;i<pts.length-1;i++)segs.push([pts[i][0],pts[i+1][0],pts[i][1],pts[i+1][1]]);segs.push([pts[pts.length-1][0],Infinity,pts[pts.length-1][1],pts[pts.length-1][1]]);let acc=0;for(const[t0,t1,r0,r1]of segs){if(local<=t0)break;const end=Number.isFinite(t1)?Math.min(local,t1):local,span=end-t0;acc+=Number.isFinite(t1)?(r0*span+(r1-r0)/(2*(t1-t0))*span*span):r0*span;}return acc;}
-function clipSourceTime(c,timelineT){return c.in+sourceOffset(c,timelineT-c.start);}
-function clipTimelineAtSource(c,sourceT){let target=sourceT-c.in;if(target<=0)return c.start;let lo=0,hi=0.25;while(sourceOffset(c,hi)<target&&hi<86400){lo=hi;hi*=2;}for(let i=0;i<60;i++){const mid=(lo+hi)/2;if(sourceOffset(c,mid)<target)lo=mid;else hi=mid;}return c.start+hi;}
-// Split the rate curve at a timeline-local cut and rebase the second half,
-// mirroring nle.rebase_rates so split clips keep the same perceived speed.
-function rebaseRates(c,cutLocal){const cut=Math.max(0,cutLocal),first=[],second=[];for(const p of (c&&c.rates)||[]){if(!p)continue;const at=+p.at,rate=+p.rate;if(!Number.isFinite(at)||!Number.isFinite(rate))continue;if(at<cut-1e-9)first.push({at:+at.toFixed(6),rate});else if(at>cut+1e-9)second.push({at:+(at-cut).toFixed(6),rate});}if(ratePoints(c).length)second.unshift({at:0,rate:+rateAt(c,cut).toFixed(6)});return[first,second];}
-function filmstripPlan(c,scroll){
-  const dur=Math.max(1e-6,c.out-c.in),clipPx=dur*pxPerSec;
-  const left=LANE_OFFSET+c.start*pxPerSec;
-  // Visible interval plus bounded overscan, in pixels and then timeline time.
-  const v0=Math.max(left,scroll.scrollLeft-FILM_OVERSCAN_PX),v1=Math.min(left+clipPx,scroll.scrollLeft+scroll.clientWidth+FILM_OVERSCAN_PX);
-  if(v1<=v0)return null;
-  const t0=c.start+(v0-left)/pxPerSec,t1=c.start+(v1-left)/pxPerSec;
-  let centers;
-  if(clipPx<FILM_NARROW_PX||clipPx<=FILM_TILE_PX*1.5)centers=[(t0+t1)/2]; // narrow: exactly one frame, centered on the visible part
-  else{const span=Math.max(1e-6,t1-t0),n=Math.max(2,Math.min(FILM_MAX_TILES,Math.round((t1-t0)*pxPerSec/FILM_TILE_PX)));centers=[];for(let i=0;i<n;i++)centers.push(t0+(i+.5)*span/n);}
-  return centers.map(t=>Math.min(Math.max(clipSourceTime(c,t),c.in),c.out));
-}
-// Nearest cached sample to a planned slot, within a zoom-aware pick window so
-// samples from an unseen region of a long clip are never substituted.
-function filmstripPick(strip,t,window){
-  let best=null,bd=Infinity;
-  for(const [k,url] of strip.samples){const d=Math.abs(+k-t);if(d<=window&&d<bd){bd=d;best={t:+k,url};}}
-  return best;
-}
-function filmStripFor(m,width){
-  const k=filmstripKey(m);let s=filmstripStore[k];
-  if(!s||s.width!==width)s=filmstripStore[k]={width,samples:new Map(),poster:null};
-  return s;
-}
-function fetchFilmstrip(el,m,times,range,token,polls){
-  const strip=filmStripFor(m,FILM_WIDTH);
-  const missing=times.filter(t=>!strip.samples.has(filmBucket(t)));
-  const paint=()=>{if(token===filmstripReq&&el.isConnected)paintFilmstrip(el,strip,range,times);};
-  if(!missing.length){paint();return Promise.resolve(null);}
-  return api('/api/filmstrip',{method:'POST',body:{mediaId:m.id,width:FILM_WIDTH,times:missing}}).then(data=>{
-    if(token!==filmstripReq||!el.isConnected)return; // stale pass or rebuilt clip
-    (data.tiles||[]).forEach(tile=>strip.samples.set((+tile.t).toFixed(3),tile.url));
-    if(data.poster&&!strip.poster)strip.poster=data.poster;
-    paint();
-    if((data.pending||0)>0&&token===filmstripReq&&polls<FILM_MAX_POLLS)setTimeout(()=>fetchFilmstrip(el,m,times,range,token,polls+1),FILM_POLL_MS);
-  }).catch(()=>{});
-}
-function paintFilmstrip(el,strip,range,plan){
-  const layer=el.querySelector('.filmstrip');if(!layer)return;
-  const lo=range[0],hi=range[1];
-  // Plan-driven selection: one image per planned slot, nearest cached sample,
-  // deduplicated and capped independently of how much the cache has accumulated.
-  const slots=Array.isArray(plan)?plan:[];
-  const pps=typeof pxPerSec==='number'&&pxPerSec>0?pxPerSec:1;
-  const pickWindow=Math.max(FILM_BUCKET*2,FILM_TILE_PX*2/pps);
-  const chosen=[];const used=new Set();
-  for(const t of slots){
-    if(chosen.length>=FILM_MAX_TILES)break;
-    const s=filmstripPick(strip,t,pickWindow);
-    if(!s||used.has(s.t))continue;
-    used.add(s.t);chosen.push(s);
-  }
-  chosen.sort((a,b)=>a.t-b.t);
-  if(!chosen.length){
-    if(strip.poster&&layer.dataset.key!=='poster-'+strip.poster){layer.dataset.key='poster-'+strip.poster;layer.innerHTML='<img alt="" draggable="false" src="'+esc(strip.poster)+'">';}
-    layer.classList.toggle('has',!!strip.poster);return;
-  }
-  const key=chosen.map(s=>s.t+'@'+s.url).join(',')+'|'+lo.toFixed(3)+'|'+hi.toFixed(3);
-  if(layer.dataset.key===key)return;
-  layer.dataset.key=key;
-  const span=Math.max(1e-6,hi-lo);layer.innerHTML='';
-  chosen.forEach((s,i)=>{
-    const prev=i?(chosen[i-1].t+s.t)/2:lo,next=i<chosen.length-1?(s.t+chosen[i+1].t)/2:hi;
-    const img=document.createElement('img');img.src=s.url;img.alt='';img.draggable=false;
-    img.style.left=((prev-lo)/span*100)+'%';img.style.width=Math.max(.5,(next-prev)/span*100)+'%';
-    layer.appendChild(img);
-  });
-  layer.classList.add('has');
-}
-function scheduleFilmstrips(){if(filmstripTimer)clearTimeout(filmstripTimer);filmstripTimer=setTimeout(refreshFilmstrips,120);}
-function refreshFilmstrips(){
-  filmstripTimer=0;
-  if(typeof hubView!=='undefined'&&hubView!=='editor')return;
-  const scroll=$('#tlScroll');if(!scroll||!state||!state.tracks)return;
-  filmstripReq++;const token=filmstripReq;
-  for(const tr of state.tracks){
-    if(tr.kind!=='video'||tr.muted)continue;
-    for(const c of tr.clips){
-      const m=mediaById(c.mediaId);if(!m||m.kind!=='video'||c.detached)continue;
-      const el=clipElById(c.id);if(!el)continue;
-      const times=filmstripPlan(c,scroll);if(!times)continue;
-      fetchFilmstrip(el,m,times,[c.in,c.out],token,0);
-    }
-  }
 }
 
 function onTransitionKeyframeDown(e,c,transitionId,diamond){
@@ -1429,7 +1223,7 @@ function renderMedia() {
   const all = state.media || [];
   const foldersAll = state.mediaFolders || [];
   const backTitle=$('#mediaBackTitle');
-  if(backTitle){backTitle.innerHTML=mediaFolder?'<span aria-hidden="true">←</span> Go back':'Media';backTitle.disabled=!mediaFolder;backTitle.onclick=mediaFolder?()=>{mediaFolder='';mediaQuery='';const search=$('#mediaSearch');if(search)search.value='';renderMedia();runProjectSearch('');}:null;}
+  if(backTitle){backTitle.innerHTML=mediaFolder?'<span aria-hidden="true">←</span> Go back':'Media';backTitle.disabled=!mediaFolder;backTitle.onclick=mediaFolder?()=>{mediaFolder='';mediaQuery='';const search=$('#mediaSearch');if(search)search.value='';renderMedia();}:null;}
   const addExisting=$('#mediaAddExisting');
   if(addExisting){addExisting.hidden=!mediaFolder;addExisting.onclick=mediaFolder?()=>openAddToFolderSheet():null;}
   const headBtn = $('#mediaNewFolder');
@@ -1481,7 +1275,7 @@ function renderMedia() {
     const fd = div('ftile');
     if (meta0.description) fd.title = meta0.description;
     fd.innerHTML = '<span class="fthumb">\ud83d\udcc1</span><div class="fmeta"><span class="fname">' + esc(name) + '</span><span class="fcount">' + count + '</span></div>';
-    fd.addEventListener('click', () => { mediaFolder = f; mediaQuery = ''; const si = $('#mediaSearch'); if (si) si.value = ''; renderMedia(); runProjectSearch(''); });
+    fd.addEventListener('click', () => { mediaFolder = f; mediaQuery = ''; const si = $('#mediaSearch'); if (si) si.value = ''; renderMedia(); });
     fd.addEventListener('dragover', e => { e.preventDefault(); fd.classList.add('dropok'); });
     fd.addEventListener('dragleave', () => fd.classList.remove('dropok'));
     fd.addEventListener('drop', e => {
@@ -1874,7 +1668,6 @@ function renderClipInsp(body, hint, id) {
   clipPanel.appendChild(numField('Timeline start', c.start, 0, 9999, 0.01, v => putClip(c, { start: v })));
   clipPanel.appendChild(numField('Trim in', c.in, 0, m ? m.duration : 9999, 0.01, v => putClip(c, { in: Math.min(v, c.out - 0.05) })));
   clipPanel.appendChild(numField('Trim out', c.out, 0, (m && m.kind === 'image') ? Number.POSITIVE_INFINITY : (m ? m.duration : 9999), 0.01, v => putClip(c, { out: Math.max(v, c.in + 0.05) })));
-  if(isVideo)clipPanel.appendChild(speedField(c));
   if(!isAudio){
     panelById.transform.appendChild(zoomAmountField(c));
     panelById.transform.appendChild(positionField(c));
@@ -2029,31 +1822,6 @@ function numField(label, val, min, max, step, onInput) {
   row.appendChild(inp); f.appendChild(row); return f;
 }
 
-// Milestone 2 — Speed control in the existing clip inspector: one Speed field
-// (uniform rate) plus optional ramp points stored as the shared {at, rate}
-// curve. No new toolbar; values persist through the normal clip save path.
-function speedField(c){
-  const dur=Math.max(.05,c.out-c.in),field=div('field speedField');
-  const title=document.createElement('label');title.textContent='Speed';field.appendChild(title);
-  const note=document.createElement('small');note.textContent='1 = normal. Add ramp points to glide between speeds; export keeps audio pitch.';field.appendChild(note);
-  const pts=ratePoints(c);
-  field.appendChild(numField('Speed',pts.length?rateAt(c,0):1,RATE_MIN,RATE_MAX,.05,v=>putClip(c,{rates:[{at:0,rate:v}]})));
-  const rows=div('row speedRampRows');
-  const list=Array.isArray(c.rates)?c.rates.filter(p=>p&&Number.isFinite(+p.at)):[],saveTimer=0;
-  let saveT=0;const save=()=>{clearTimeout(saveT);saveT=setTimeout(()=>{const clean=list.map(p=>({at:+Number(p.at).toFixed(3),rate:+Number(p.rate).toFixed(3)})).sort((a,b)=>a.at-b.at);putClip(c,{rates:clean.length>1||Math.abs(clean[0].rate-1)>1e-6?clean:[]});},160);};
-  const rebuild=()=>{while(rows.firstChild)rows.removeChild(rows.firstChild);list.forEach((p,i)=>{const wrap=div('row speedRampRow');
-    const t=div('precisionValue');const tl=document.createElement('input');tl.type='number';tl.className='precisionNumber';tl.step=.05;tl.min=0;tl.max=dur;tl.value=(+p.at).toFixed(2);tl.title='Ramp time (s from clip start)';
-    const r=document.createElement('input');r.type='number';r.className='precisionNumber';r.step=.05;r.min=RATE_MIN;r.max=RATE_MAX;r.value=(+p.rate).toFixed(2);r.title='Rate at this time';
-    const del=document.createElement('button');del.type='button';del.className='tiny danger';del.textContent='×';del.title='Remove ramp point';
-    tl.addEventListener('change',()=>{p.at=clamp(+tl.value||0,0,dur);save();});r.addEventListener('change',()=>{p.rate=clamp(+r.value||1,RATE_MIN,RATE_MAX);save();});del.addEventListener('click',()=>{list.splice(i,1);rebuild();save();});
-    t.append(tl,document.createTextNode('s →'),r,document.createTextNode('×'));wrap.append(t,del);rows.appendChild(wrap);});};
-  rebuild();
-  const addBtn=document.createElement('button');addBtn.type='button';addBtn.textContent='+ Ramp point';
-  addBtn.addEventListener('click',()=>{if(!list.length)list.push({at:0,rate:+rateAt(c,0).toFixed(3)});list.push({at:dur,rate:2});rebuild();save();});
-  field.appendChild(rows);if(list.length)field.appendChild(addBtn);else{const single=document.createElement('button');single.type='button';single.textContent='+ Ramp point';single.addEventListener('click',()=>{list.push({at:0,rate:1},{at:dur,rate:2});rebuild();save();});field.appendChild(single);}
-  return field;
-}
-
 function audioFadeField(c){
   const duration=Math.max(.05,c.out-c.in),fades={in:0,out:0,...(c.audioFade||{})},field=div('field audioFadeField'),title=document.createElement('label');title.textContent='Audio fades';field.appendChild(title);
   const note=document.createElement('small');note.className='audioFadeNote';note.textContent='Smooth the clip volume at its beginning and end.';field.appendChild(note);
@@ -2140,15 +1908,7 @@ function colorEffectsField(c){
   const section=div('colorSectionLabel');section.textContent='Base correction';f.appendChild(section);
   const add=(label,key,min,max,step)=>f.appendChild(precisionRangeField(label,v[key],min,max,step,value=>{focusClipPreview(c);v[key]=value;c.color={...v};drawNow();},value=>{v[key]=value;c.color={...v};drawNow();putClip(c,{color:{...v}},false);}));
   add('Exposure', 'exposure',-2,2,.01);add('Contrast','contrast',0,2,.01);add('Saturation','saturation',0,2,.01);add('Temperature','temperature',-1,1,.01);add('Tint','tint',-1,1,.01);
-  const expanded=div('colorSectionLabel');expanded.textContent='Tonal range';f.appendChild(expanded);add('Highlights','highlights',-1,1,.01);add('Shadows','shadows',-1,1,.01);
-  const lutSection=div('colorSectionLabel');lutSection.textContent='LUT & input';f.appendChild(lutSection);
-  const lut=v.lut||{},lutFileInput=document.createElement('input');lutFileInput.type='file';lutFileInput.accept='.cube';lutFileInput.hidden=true;
-  lutFileInput.addEventListener('change',async()=>{const file=lutFileInput.files[0];lutFileInput.value='';if(!file)return;try{const res=await fetch('/api/luts',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent(file.name)},body:await file.arrayBuffer()});const meta=await res.json();if(!res.ok||meta.error)throw new Error(meta.error||'LUT rejected');c.color={...v,lut:{file:meta.file,hash:meta.hash,strength:+((lut.strength==null)?1:lut.strength)}};drawNow();putClip(c,{color:{...c.color}});renderInspector();}catch(error){console.warn('LUT upload failed',error);}});
-  f.appendChild(lutFileInput);
-  const lutPick=document.createElement('button');lutPick.className='colorReset';lutPick.textContent=lut.file?'Replace LUT…':'Choose .cube…';lutPick.addEventListener('click',()=>lutFileInput.click());f.appendChild(lutPick);
-  if(lut.file){const row=div('positionFieldHead');const name=div('zoomAmountNote');name.textContent=lut.file.split('/').pop()+(lut.hash?' · '+lut.hash:'');row.appendChild(name);const remove=document.createElement('button');remove.className='colorReset';remove.textContent='Remove';remove.addEventListener('click',()=>{delete v.lut;c.color={...v};drawNow();putClip(c,{color:{...c.color}});renderInspector();});row.appendChild(remove);f.appendChild(row);f.appendChild(precisionRangeField('LUT strength',+((lut.strength==null)?1:lut.strength),0,1,.01,value=>{v.lut={...lut,strength:value};c.color={...v};drawNow();},value=>{v.lut={...lut,strength:value};c.color={...v};drawNow();putClip(c,{color:{...v}});},'%'));}
-  const inputRow=div('positionFieldHead');const inputLabel=div('zoomAmountNote');inputLabel.textContent='Input transform';const inputSelect=document.createElement('select');inputSelect.className='txt';for(const [id,label] of [['','Auto (probe)'],['smpte2084','HDR PQ → SDR'],['arib-std-b67','HDR HLG → SDR'],['genlog','Log (generic) → Rec.709']]){const option=document.createElement('option');option.value=id;option.textContent=label;inputSelect.appendChild(option);}inputSelect.value=v.inputOverride||'';inputSelect.addEventListener('change',()=>{if(inputSelect.value)v.inputOverride=inputSelect.value;else delete v.inputOverride;c.color={...v};drawNow();putClip(c,{color:{...v}});});inputRow.append(inputLabel,inputSelect);f.appendChild(inputRow);
-  return f;
+  const expanded=div('colorSectionLabel');expanded.textContent='Tonal range';f.appendChild(expanded);add('Highlights','highlights',-1,1,.01);add('Shadows','shadows',-1,1,.01);return f;
 }
 function blurEffectField(c){
   const value={enabled:true,amount:0,...(c.blur||{})},f=div('field effectControl'),head=div('effectControlHead');head.innerHTML='<label>Blur</label>';
@@ -4084,10 +3844,18 @@ function splitAtPlayhead() {
     if (playTime >= c.start && playTime < c.start + d) { target = c; break; }
   }
   if (!target) { toast('No clip under the playhead', 'err'); return; }
-  // Milestone 6: one atomic server operation — both halves, keyframe/layer
-  // splits and rate rebasing happen together behind a single undo snapshot,
-  // so a failed request can never leave the clip half-split.
-  api('/api/clips/' + target.id + '/split', { method: 'POST', body: { at: playTime } })
+  const tr = trackOfClip(target);
+  const localIn = playTime - target.start;
+  const newIn = target.in + localIn;
+  // left keeps [in, newIn], right is a new clip [newIn, out]
+  const leftOut = target.out,originalDuration=Math.max(.05,leftOut-target.in),splitRatio=clamp(localIn/originalDuration,.0001,.9999),[leftKeyframes,rightKeyframes]=splitTransformKeyframes(target,splitRatio),clone=value=>value==null?value:JSON.parse(JSON.stringify(value));
+  const leftLayers=[],rightLayers=[];
+  for(const layer of target.transformLayers||[]){const [left,right]=splitTransformKeyframes(transformLayerClip(target,layer),splitRatio);leftLayers.push({...clone(layer),keyframes:left});rightLayers.push({...clone(layer),keyframes:right});}
+  target.out = newIn;target.keyframes=leftKeyframes;target.transformLayers=leftLayers;
+  const right = { id: null, mediaId: target.mediaId, start: playTime, in: newIn, out: leftOut,
+    zoom: target.zoom,position:clone(target.position),motion:clone(target.motion),keyframes:rightKeyframes,transformLayers:rightLayers,blur:clone(target.blur),mask:clone(target.mask),color:clone(target.color),audioFade:clone(target.audioFade),audioProcessing:clone(target.audioProcessing),volume:target.volume,transition:clone(target.transition)||{type:'cut',dur:0},muted:target.muted,detached:target.detached };
+  api('/api/clips/' + target.id, { method: 'PUT', body: { out: target.out,keyframes:leftKeyframes,transformLayers:leftLayers } })
+    .then(() => api('/api/clips', { method: 'POST', body: { trackId: tr.id, mediaId: right.mediaId, start: right.start, in: right.in, out: right.out, zoom: right.zoom,position:right.position,motion:right.motion,keyframes:right.keyframes,transformLayers:right.transformLayers,blur:right.blur,mask:right.mask,color:right.color,audioFade:right.audioFade,audioProcessing:right.audioProcessing,volume:right.volume,transition:right.transition,muted:right.muted,detached:right.detached } }))
     .then(() => { toast('Split clip', 'ok'); refresh(); })
     .catch(e => toast(e.message, 'err'));
 }
@@ -4870,7 +4638,6 @@ function bindEvents() {
   const zoomSlider = $('#zoomSlider');
   if (zoomSlider) { syncZoomUi(); zoomSlider.addEventListener('input', () => setZoom(+zoomSlider.value)); }
   $('#tlScroll').addEventListener('scroll',extendTimelineCanvas,{passive:true});
-  $('#tlScroll').addEventListener('scroll',scheduleFilmstrips,{passive:true});
   // timeline resize + maximize
   const footer = $('#timeline');
   const resize = $('#tlResize');
@@ -4941,7 +4708,7 @@ function bindEvents() {
   $('#sharedStyleEnabled').addEventListener('change',async event=>{const enabled=event.target.checked;state.style_enabled=enabled;try{await api('/api/project',{method:'POST',body:{style_enabled:enabled}});}catch(error){toast(error.message,'err');}});
   ['#storyboardAspect','#storyboardResolution','#storyboardSteps','#storyboardSeed','#storyboardAudioMode','#storyboardAudioNotes'].forEach(id=>$(id).addEventListener('change',scheduleStoryboardSave));
   $('#storyboardQuality').addEventListener('change',()=>{const h3mlx=engine&&engine.h3_backend==='h3mlx';$('#storyboardSteps').value=({balanced:20,high:30,reference:h3mlx?30:50})[$('#storyboardQuality').value]||30;scheduleStoryboardSave();});
-  document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;if($('#musicLyricsSheet').classList.contains('on'))closeMusicLyricsSheet();else if($('#modelLicenseSheet').classList.contains('on'))closeModelLicense();else if($('#modelUninstallSheet').classList.contains('on'))closeModelUninstall();else if($('#subtitleSheet').classList.contains('on'))closeSubtitles();else if($('#timelineMagiaSheet').classList.contains('on'))closeTimelineMagia();else if($('#continuityReviewSheet').classList.contains('on'))closeContinuityReview();else if($('#storyboardReferencePicker').classList.contains('on'))closeStoryboardReferencePicker();else if($('#magiaSheet').classList.contains('on'))closeMagia();else if($('#storyboardWorkspace').classList.contains('on')&&!storyboardSubmitting)closeStoryboard();});
+  document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;if($('#musicLyricsSheet').classList.contains('on'))closeMusicLyricsSheet();else if($('#modelLicenseSheet').classList.contains('on'))closeModelLicense();else if($('#modelUninstallSheet').classList.contains('on'))closeModelUninstall();else if($('#timelineMagiaSheet').classList.contains('on'))closeTimelineMagia();else if($('#continuityReviewSheet').classList.contains('on'))closeContinuityReview();else if($('#storyboardReferencePicker').classList.contains('on'))closeStoryboardReferencePicker();else if($('#magiaSheet').classList.contains('on'))closeMagia();else if($('#storyboardWorkspace').classList.contains('on')&&!storyboardSubmitting)closeStoryboard();});
   $('#genAspect').addEventListener('change',e=>setProjectAspect(e.target.value));
   $('#sharedStyleExpand').addEventListener('click',()=>{const body=$('#sharedStyleBody'),card=$('#sharedStyleDetails'),expanded=body.hidden;body.hidden=!expanded;card.classList.toggle('expanded',expanded);$('#sharedStyleExpand').setAttribute('aria-expanded',expanded?'true':'false');if(expanded)requestAnimationFrame(()=>$('#genStyle').focus({preventScroll:true}));});
   $('#styleRefineBtn').addEventListener('click', async event => {event.preventDefault();event.stopPropagation();
@@ -4978,7 +4745,7 @@ function bindEvents() {
   $('#genPrompt').addEventListener('pointerup',()=>setTimeout(saveProjectLayout,0));
   $('#addCharBtn').addEventListener('click', () => openCharacterSheet());
   const ms = $('#mediaSearch');
-  if (ms) ms.addEventListener('input', () => { mediaQuery = ms.value; renderMedia(); runProjectSearch(ms.value); });
+  if (ms) ms.addEventListener('input', () => { mediaQuery = ms.value; renderMedia(); });
   const sortWrap = $('#mediaSortWrap'), sortBtn = $('#mediaSortBtn'), sortMenu = $('#mediaSortMenu');
   const paintSortUi = () => {
     const lbl = $('#mediaSortLabel');
@@ -5041,298 +4808,6 @@ function bindEvents() {
   });
 }
 
-/* ---------------- project search (milestone 5) ---------------- */
-let projectSearchTimer = 0;
-function projectSearchResultsHost() {
-  const grid = $('#mediaGrid'); if (!grid || !grid.parentNode) return null;
-  let host = $('#projectSearchResults');
-  if (!host) { host = document.createElement('div'); host.id = 'projectSearchResults'; host.className = 'projectSearchResults'; host.hidden = true; grid.parentNode.insertBefore(host, grid); }
-  return host;
-}
-// [search-display] start — pure label/group normalization for every search
-// match type (milestone 5). Every branch falls back through the row's own
-// fields so a missing field can never render "undefined"/"null" (native
-// review P2: media hits read "undefined · exact 2.0"). Extracted verbatim
-// for tests/test_search_display.js.
-const SEARCH_SECS = v => (Math.round((+v || 0) * 10) / 10).toFixed(1) + 's';
-function searchResultGroup(r) {
-  const t = r && r.sourceType;
-  if (t === 'media' || t === 'transcript') return 'Media';
-  if (t === 'cue') return 'Subtitles';
-  if (t === 'clip') return 'Timeline';
-  if (t === 'visual') return 'Visual';
-  return 'Results';
-}
-function searchResultLabel(r) {
-  const item = r || {};
-  const fallback = () => {
-    const text = String(item.text || '').trim();
-    if (text) return text;
-    const ref = String(item.refId || item.clipId || item.id || '').replace(/^desc:/, '');
-    return ref || 'match';
-  };
-  if (item.sourceType === 'media') return String(item.name || item.text || fallback());
-  if (item.sourceType === 'cue') return `${SEARCH_SECS(item.start)} · ${item.text || fallback()}`;
-  if (item.sourceType === 'clip') {
-    const media = String(item.mediaName || item.name || '').trim();
-    const track = String(item.trackName || '').trim();
-    const parts = [track || 'Track', media || fallback(), SEARCH_SECS(item.start)];
-    return parts.join(' · ');
-  }
-  if (item.sourceType === 'transcript') {
-    const media = String(item.mediaName || '').trim();
-    return `${media ? media + ' · ' : ''}${String(item.text || fallback()).trim()}`;
-  }
-  if (item.sourceType === 'visual') {
-    const media = String(item.mediaName || item.name || '').trim();
-    return `${media ? media + ' · ' : ''}${String(item.text || 'visual match').trim()} · ${SEARCH_SECS(item.start)}`;
-  }
-  return fallback();
-}
-// [search-display] end
-function renderProjectSearch(host, res) {
-  host.innerHTML = '';
-  const rows = [];
-  const labelFor = (group, item) => {
-    if (group === 'Media') return item.name || item.id;
-    if (group === 'Subtitles') return `${SEARCH_SECS(item.start)} · ${item.text}`;
-    if (group === 'Timeline') return `${item.trackName || 'Track'} · ${item.mediaName} · ${SEARCH_SECS(item.start)}`;
-    return item.text || item.refId || '';
-  };
-  // Ranked FTS channel (milestone 5 round 2): one fused, scored list when
-  // the server exposes it; the grouped substring view stays as fallback.
-  if (Array.isArray(res.results) && res.results.length) {
-    for (const r of res.results) {
-      let action;
-      if (r.sourceType === 'media') action = () => select({ type: 'media', id: r.refId });
-      else if (r.sourceType === 'cue') action = () => { seekTo(+r.start || 0); drawNow(); };
-      else if (r.sourceType === 'clip') action = () => { select({ type: 'clip', id: r.clipId || r.refId }); seekTo(+r.start || 0); drawNow(); };
-      else if (r.sourceType === 'transcript') { const id = String(r.refId || '').replace(/^desc:/, ''); action = () => select({ type: 'media', id }); }
-      else if (r.sourceType === 'visual') { const id = String(r.mediaId || r.refId || ''); action = () => select({ type: 'media', id }); }
-      else action = () => {};
-      const group = searchResultGroup(r);
-      const label = searchResultLabel(r);
-      rows.push([group, `${label} · ${r.matchType || 'token'} ${(r.score || 0).toFixed(1)}`, action]);
-    }
-  } else {
-    for (const m of res.media || []) rows.push(['Media', labelFor('Media', m), () => select({ type: 'media', id: m.id })]);
-    for (const c of res.cues || []) rows.push(['Subtitles', labelFor('Subtitles', c), () => { seekTo(+c.start || 0); drawNow(); }]);
-    for (const c of res.clips || []) rows.push(['Timeline', labelFor('Timeline', c), () => { select({ type: 'clip', id: c.clipId }); seekTo(+c.start || 0); drawNow(); }]);
-  }
-  if (!rows.length) { host.hidden = false; const empty = document.createElement('div'); empty.className = 'projectSearchEmpty'; empty.textContent = 'No matches in this project.'; host.appendChild(empty); return; }
-  let group = '';
-  for (const [name, label, action] of rows) {
-    if (name !== group) { group = name; const head = document.createElement('div'); head.className = 'projectSearchGroup'; head.textContent = name; host.appendChild(head); }
-    const row = document.createElement('button'); row.type = 'button'; row.className = 'projectSearchRow'; row.textContent = label; row.title = label;
-    row.setAttribute('aria-label', `${name} result: ${label}`);
-    row.addEventListener('click', action);
-    host.appendChild(row);
-  }
-  host.hidden = false;
-}
-function runProjectSearch(q) {
-  const host = projectSearchResultsHost(); if (!host) return;
-  clearTimeout(projectSearchTimer);
-  const query = String(q || '').trim().toLowerCase();
-  if (query.length < 2) { host.innerHTML = ''; host.hidden = true; return; }
-  projectSearchTimer = setTimeout(async () => {
-    try { renderProjectSearch(host, await api('/api/search?q=' + encodeURIComponent(query))); }
-    catch (error) { host.hidden = true; }
-  }, 140);
-}
-
-/* ---------------- subtitles (milestone 4) ---------------- */
-let subtitleCues=[];
-function renderSubtitleCues(){
-  const list=$('#subtitleCueList');if(!list)return;
-  list.innerHTML='';
-  if(!subtitleCues.length){const empty=div('subtitleCueEmpty');empty.textContent='No cues yet — add one, paste an SRT/VTT, or transcribe locally.';list.appendChild(empty);return;}
-  subtitleCues.forEach((cue,index)=>{
-    const row=div('subtitleCue');
-    const start=document.createElement('input');start.className='txt';start.type='number';start.min='0';start.step='0.1';start.value=(+cue.start||0).toFixed(2);start.title='Start (seconds)';start.setAttribute('aria-label','Cue '+(index+1)+' start (seconds)');
-    const end=document.createElement('input');end.className='txt';end.type='number';end.min='0';end.step='0.1';end.value=(+cue.end||0).toFixed(2);end.title='End (seconds)';end.setAttribute('aria-label','Cue '+(index+1)+' end (seconds)');
-    const text=document.createElement('textarea');text.className='txt';text.value=cue.text||'';text.rows=2;text.setAttribute('aria-label','Cue '+(index+1)+' text');
-    const remove=document.createElement('button');remove.className='subtitleCueRemove';remove.textContent='×';remove.title='Remove cue';remove.setAttribute('aria-label','Remove cue '+(index+1));
-    const commit=()=>{cue.start=Math.max(0,parseFloat(start.value)||0);cue.end=Math.max(0,parseFloat(end.value)||0);cue.text=text.value.replace(/\s+$/,'');};
-    start.addEventListener('input',commit);end.addEventListener('input',commit);text.addEventListener('input',commit);
-    remove.addEventListener('click',()=>{subtitleCues.splice(index,1);renderSubtitleCues();});
-    row.append(start,end,text,remove);list.appendChild(row);
-  });
-}
-async function openSubtitles(){
-  try{
-    const data=await api('/api/subtitles');
-    subtitleCues=(data.cues||[]).map(c=>({start:+c.start||0,end:+c.end||0,text:c.text||''}));
-    const burnOk=!!(data.burnInSupport&&data.burnInSupport.available);
-    const burn=$('#subtitleBurnIn');burn.checked=!!data.burnIn&&burnOk;burn.disabled=!burnOk;
-    $('#subtitleBurnHint').textContent=burnOk?'Burn-in renders cues into the picture with libass.':'Burn-in is unavailable with this ffmpeg build — SRT/VTT export still works.';
-    subtitleTranscriberNote=data.transcriber?('Local provider: '+data.transcriber.command+' · audio stays on this machine'):'No local transcription provider installed — import SRT/VTT instead (fully offline).';
-    $('#subtitleTranscriberNote').textContent=subtitleTranscriberNote;
-    renderSubtitleCues();
-    // Round-11 native-review P1 fix: deliver a job result that completed while
-    // the sheet was closed (never lose a completed result) and restore the
-    // running state of a job still in flight — the poll keeps running either
-    // way, so reopening mid-job shows the live Cancel button + note.
-    if(subtitleTranscribePending){
-      const pending=subtitleTranscribePending;subtitleTranscribePending=null;
-      subtitleCues=pending.cues;renderSubtitleCues();
-      toast(pending.message,'ok');
-    }
-    if(subtitleTranscribeJob){
-      $('#subtitleTranscribeCancel').hidden=false;
-      $('#subtitleTranscriberNote').textContent=TRANSCRIBE_RUNNING_NOTE;
-    }
-    const sheet=$('#subtitleSheet');sheet.classList.add('on');sheet.setAttribute('aria-hidden','false');
-    // Keyboard semantics (round-6 review): move focus INTO the dialog on open
-    // and remember where it was, so Escape/return lands the user back there.
-    subtitleSheetReturnFocus=document.activeElement;
-    const closeBtn=$('#subtitleClose');if(closeBtn)closeBtn.focus();
-  }catch(error){toast(error.message,'warn');}
-}
-let subtitleSheetReturnFocus=null;
-function closeSubtitles(){$('#subtitleSheet').classList.remove('on');$('#subtitleSheet').setAttribute('aria-hidden','true');
-  const back=subtitleSheetReturnFocus;subtitleSheetReturnFocus=null;
-  if(back&&typeof back.focus==='function'){try{back.focus();}catch(e){}}}
-async function saveSubtitles(){
-  try{
-    const res=await api('/api/subtitles',{method:'PUT',body:{cues:subtitleCues,burnIn:!!$('#subtitleBurnIn').checked}});
-    await toast('Saved '+res.count+' subtitle cues','ok');closeSubtitles();refreshSubtitleOverlay();
-  }catch(error){toast(error.message,'warn');}
-}
-async function importSubtitleText(text){
-  try{
-    const res=await api('/api/subtitles/import',{method:'POST',body:{format:'auto',text}});
-    subtitleCues=res.cues.map(c=>({start:+c.start||0,end:+c.end||0,text:c.text||''}));
-    renderSubtitleCues();subtitlesOverlay.cues=res.cues;subtitlesOverlay.burnIn=!!$('#subtitleBurnIn').checked;drawNow();
-    await toast('Imported '+res.cues.length+' cues — review them, then Save','ok');
-  }catch(error){toast(error.message,'warn');}
-}
-function wireSubtitles(){
-  $('#subtitlesBtn').addEventListener('click',openSubtitles);
-  // Escape closes the sheet and Tab stays inside the modal dialog while open
-  // (round-6 review improvement; dialog semantics live in index.html).
-  $('#subtitleSheet').addEventListener('keydown',event=>{
-    const sheet=$('#subtitleSheet');
-    if(!sheet.classList.contains('on'))return;
-    if(event.key==='Escape'){event.preventDefault();closeSubtitles();return;}
-    if(event.key!=='Tab')return;
-    const panel=sheet.querySelector('.subtitlePanel');if(!panel)return;
-    const focusable=[...panel.querySelectorAll('button,textarea,input,select,a[href]')].filter(el=>!el.disabled&&el.offsetParent!==null);
-    if(!focusable.length)return;
-    const first=focusable[0],last=focusable[focusable.length-1];
-    if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
-    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
-    else if(!panel.contains(document.activeElement)){event.preventDefault();first.focus();}
-  });
-  $('#subtitleClose').addEventListener('click',closeSubtitles);$('#subtitleScrim').addEventListener('click',closeSubtitles);
-  $('#subtitleSave').addEventListener('click',saveSubtitles);
-  $('#subtitleAdd').addEventListener('click',()=>{const last=subtitleCues[subtitleCues.length-1];const start=last?Math.max(0,+last.end||0):Math.round(playTime*10)/10;subtitleCues.push({start,end:start+2,text:''});renderSubtitleCues();});
-  $('#subtitleExportSrt').addEventListener('click',()=>{window.location.href='/api/subtitles/export?format=srt';});
-  $('#subtitleExportVtt').addEventListener('click',()=>{window.location.href='/api/subtitles/export?format=vtt';});
-  $('#subtitlePasteToggle').addEventListener('click',()=>{const box=$('#subtitlePaste');box.hidden=!box.hidden;$('#subtitlePasteUse').hidden=box.hidden;});
-  $('#subtitlePasteUse').addEventListener('click',()=>{const text=$('#subtitlePaste').value.trim();if(!text)return toast('Paste SRT or WEBVTT first','warn');importSubtitleText(text);});
-  $('#subtitleImportBtn').addEventListener('click',()=>$('#subtitleImportFile').click());
-  $('#subtitleImportFile').addEventListener('change',async()=>{const file=$('#subtitleImportFile').files[0];$('#subtitleImportFile').value='';if(!file)return;importSubtitleText(await file.text());});
-  $('#subtitleTranscribe').addEventListener('click',startLocalTranscription);
-  $('#subtitleTranscribeCancel').addEventListener('click',async()=>{
-    if(!subtitleTranscribeJob)return;
-    try{await api('/api/subtitles/transcribe/'+subtitleTranscribeJob+'/cancel',{method:'POST',body:{}});}
-    catch(error){toast(error.message,'warn');}
-  });
-}
-
-/* Local transcription is a CANCELLABLE JOB (roadmap M4): POST returns a jobId
-   and ONE poll lifecycle owns that job for its whole run, regardless of
-   whether the subtitle sheet is open. The job keeps running server-side, the
-   poll keeps checking; a result that completes while the sheet is closed is
-   STASHED and delivered on reopen instead of being lost, and the stale
-   "already running" guard clears on every terminal state (round-11 native
-   review P1 fix). */
-// [transcribe-lifecycle] start
-/**
- * Pure reducer mapping a polled job state to the UI action (node-tested in
- * tests/test_transcribe_lifecycle.js). Returns exactly one of:
- *   {kind:'superseded'}                          jobId is no longer the active job
- *   {kind:'waiting'}                             queued/running — keep polling
- *   {kind:'apply',  cues, provider, message}     done, sheet OPEN — fill review list now
- *   {kind:'stash',  cues, provider, message}     done, sheet CLOSED — hold for reopen
- *   {kind:'message', text, tone}                 error/cancelled terminal state
- */
-function transcribeDoneMessage(cues,provider){
-  return 'Transcribed '+cues.length+' cues with '+((provider&&provider.command)||'local provider')+' — review, then Save';
-}
-function transcribeOnState(jobId,activeJobId,st,sheetOpen){
-  if(activeJobId!==jobId)return {kind:'superseded'};
-  if(!st)return {kind:'waiting'};
-  if(st.state==='done'){
-    const cues=st.cues||[],provider=st.provider||null,message=transcribeDoneMessage(cues,provider);
-    return sheetOpen
-      ? {kind:'apply',cues,provider,message}
-      : {kind:'stash',cues,provider,message};
-  }
-  if(st.state==='error')return {kind:'message',text:st.error||'transcription failed',tone:'warn'};
-  if(st.state==='cancelled')return {kind:'message',text:'Transcription cancelled',tone:'warn'};
-  return {kind:'waiting'};
-}
-// [transcribe-lifecycle] end
-let subtitleTranscribeJob=null;
-let subtitleTranscribePending=null; // result of a job that finished while the sheet was closed
-const TRANSCRIBE_RUNNING_NOTE='Transcribing locally as a cancellable job — cues arrive here for review.';
-let subtitleTranscriberNote='';
-function finishTranscribePoll(message,kind){
-  subtitleTranscribeJob=null;
-  const cancel=$('#subtitleTranscribeCancel');if(cancel)cancel.hidden=true;
-  const note=$('#subtitleTranscriberNote');if(note)note.textContent=subtitleTranscriberNote;
-  if(message)toast(message,kind||'warn');
-}
-async function pollTranscribeJob(jobId){
-  const started=Date.now();
-  for(let tick=0;;tick++){
-    await new Promise(resolve=>setTimeout(resolve,700));
-    if(subtitleTranscribeJob!==jobId)return; // superseded by another job
-    let st;
-    try{st=await api('/api/subtitles/transcribe/'+jobId);}
-    catch(error){finishTranscribePoll(error.message);return;}
-    // Sheet visibility only decides HOW a finished result is delivered
-    // (apply vs stash); it never aborts the poll lifecycle.
-    const action=transcribeOnState(jobId,subtitleTranscribeJob,st,$('#subtitleSheet').classList.contains('on'));
-    if(action.kind==='waiting'){
-      if(tick&&tick%10===0){ // subtle elapsed-time progress hint (review polish)
-        const note=$('#subtitleTranscriberNote');
-        if(note&&note.textContent.startsWith(TRANSCRIBE_RUNNING_NOTE))
-          note.textContent=TRANSCRIBE_RUNNING_NOTE+' ('+Math.round((Date.now()-started)/1000)+'s elapsed)';
-      }
-      continue;
-    }
-    if(action.kind==='superseded')return;
-    if(action.kind==='apply'){
-      subtitleCues=action.cues.map(c=>({start:+c.start||0,end:+c.end||0,text:c.text||''}));
-      renderSubtitleCues();subtitlesOverlay.cues=action.cues;drawNow();
-      finishTranscribePoll(action.message,'ok');
-      return;
-    }
-    if(action.kind==='stash'){
-      subtitleTranscribePending={cues:action.cues.map(c=>({start:+c.start||0,end:+c.end||0,text:c.text||''})),message:action.message};
-      finishTranscribePoll(action.message+' (the sheet was closed — open Subtitles to review)','ok');
-      return;
-    }
-    finishTranscribePoll(action.text,action.tone); // error / cancelled
-    return;
-  }
-}
-async function startLocalTranscription(){
-  const clip=timelineMagiaSelectedClip();
-  if(!clip)return toast('Select a clip with audio to transcribe','warn');
-  if(subtitleTranscribeJob)return toast('A transcription job is already running','warn');
-  try{
-    const res=await api('/api/subtitles/transcribe',{method:'POST',body:{mediaId:clip.mediaId}});
-    subtitleTranscribeJob=res.jobId;
-    $('#subtitleTranscribeCancel').hidden=false;
-    $('#subtitleTranscriberNote').textContent='Transcribing locally as a cancellable job — cues arrive here for review.';
-    pollTranscribeJob(res.jobId);
-  }catch(error){toast(error.message,'warn');}
-}
-
 /* ---------------- init ---------------- */
 function init() {
   pool = document.createElement('div');
@@ -5343,7 +4818,6 @@ function init() {
   const savedMedia = parseFloat(localStorage.getItem('openmagia--media-w')); if (isFinite(savedMedia)) document.body.style.setProperty('--media-w', clamp(savedMedia, 180, 420) + 'px');
   const savedInspector = parseFloat(localStorage.getItem('openmagia--inspector-w')); if (isFinite(savedInspector)) document.body.style.setProperty('--inspector-w', clamp(savedInspector, 280, 520) + 'px');
   setInspectorTab('inspect');
-  wireSubtitles();
   hubView = 'projects';
   $('#gallery').classList.add('on');
   bindEvents();

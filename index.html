@@ -211,7 +211,6 @@
     <span class="hint" id="tlHint">Drag clips to move · edges to trim · S to split</span>
     <div class="spacer"></div>
     <div class="tltool tlMagiaTool"><button id="timelineMagiaBtn" class="magiaButton" title="Automatically polish this edit" aria-label="Open timeline Magia"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5L8 21l-5-5L15 4Z"></path><path d="m6 14 5 5"></path><path d="M6 3v4M4 5h4M19 15v4M17 17h4"></path></svg><span>Magia</span></button></div>
-    <div class="tltool"><button id="subtitlesBtn" title="Subtitles — edit cues, export SRT/VTT, burn-in" aria-label="Open subtitles"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M7 15h4M13 15h4"></path></svg></button><span>Subs</span></div>
     <div class="tltool"><button id="undoBtn" title="Undo timeline edit (⌘Z / Ctrl+Z)" aria-label="Undo" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4.5 11.5 9 16M5 11.5h8.2a6.3 6.3 0 0 1 6.3 6.3"/></svg></button><span>Undo</span></div>
     <div class="tltool"><button id="splitBtn" title="Split at playhead (S)">✂</button><span>Split</span></div>
     <div class="tltool"><button id="freezeBtn" title="Freeze frame at playhead">❄</button><span>Freeze</span></div>
@@ -259,35 +258,6 @@
       <section id="timelineMagiaExamples" class="timelineMagiaExamples" hidden></section>
     </div>
     <div class="sheetFoot timelineMagiaFoot"><button id="timelineMagiaCancel" class="btn ghost">Cancel</button><button id="timelineMagiaCleanup" class="btn ghost">Clean up timeline</button><button id="timelineMagiaApply" class="btn primary">Apply effects</button></div>
-  </aside>
-</div>
-
-<div id="subtitleSheet" aria-hidden="true">
-  <button id="subtitleScrim" class="sheetScrim" aria-label="Close subtitles"></button>
-  <aside class="sheetPanel subtitlePanel" role="dialog" aria-modal="true" aria-labelledby="subtitleSheetTitle">
-    <div class="sheetHead"><div><h2 id="subtitleSheetTitle">Subtitles</h2><p>Editable cues · SRT/VTT export · optional burn-in</p></div><button id="subtitleClose" class="sheetClose" aria-label="Close">×</button></div>
-    <div class="sheetPanelBody subtitleBody">
-      <div class="subtitleActions">
-        <button id="subtitleAdd" class="btn ghost" type="button">＋ Add cue</button>
-        <button id="subtitleImportBtn" class="btn ghost" type="button">Import SRT/VTT…</button>
-        <input id="subtitleImportFile" type="file" accept=".srt,.vtt" hidden>
-        <button id="subtitlePasteToggle" class="btn ghost" type="button">Paste…</button>
-      </div>
-      <textarea id="subtitlePaste" class="txt" placeholder="Paste SRT or WEBVTT here…" hidden></textarea>
-      <button id="subtitlePasteUse" class="btn ghost" hidden>Use pasted subtitles</button>
-      <div id="subtitleCueList" class="subtitleCueList"></div>
-      <div class="subtitleBurnRow"><label><input id="subtitleBurnIn" type="checkbox"> Burn subtitles into the video</label><small id="subtitleBurnHint" class="magiaFieldHint"></small></div>
-      <div class="subtitleActions">
-        <button id="subtitleTranscribe" class="btn ghost" type="button">Transcribe selected clip (local)</button>
-        <button id="subtitleTranscribeCancel" class="btn ghost" type="button" hidden>Cancel transcription</button>
-        <span id="subtitleTranscriberNote" class="magiaFieldHint"></span>
-      </div>
-    </div>
-    <div class="sheetFoot subtitleFoot">
-      <button id="subtitleExportSrt" class="btn ghost">Export SRT</button>
-      <button id="subtitleExportVtt" class="btn ghost">Export VTT</button>
-      <button id="subtitleSave" class="btn primary">Save subtitles</button>
-    </div>
   </aside>
 </div>
 

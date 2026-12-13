@@ -1,5 +1,4 @@
 import json
-import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -89,7 +88,7 @@ class FastVideoTests(unittest.TestCase):
     def test_selecting_fastvideo_preserves_weights_and_venv_path(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve(); python = root / 'runtime/bin/python'; python.parent.mkdir(parents=True)
-            python.symlink_to(sys.executable)  # environment-independent real interpreter
+            python.symlink_to('/usr/bin/python3')
             with mock.patch.object(server.fast_video,'PYTHON',python), \
                  mock.patch.object(server.fast_video,'state',return_value={'ready':True}), \
                  mock.patch.object(server,'H3_BIN',server.H3_BIN), \
