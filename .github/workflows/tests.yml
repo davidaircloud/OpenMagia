@@ -2,8 +2,9 @@ name: tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   unittest:
@@ -13,5 +14,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install media test runtime
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Check browser source
+        run: node --check app.js && node tests/test_effect_logic.js
       - name: Run unit tests (prompt formatting & validation)
         run: python -m unittest discover -s tests -t .

@@ -57,6 +57,7 @@ def physical_memory_gb():
 SYSTEM_MEMORY_GB = physical_memory_gb()
 
 import nle
+import speed_map
 import yue_prompts
 from h3_prompts import (FPS, MAX_FRAMES, MAX_REFERENCES, PRESETS, SHEET_RECIPES,
                         SHEET_STYLES, analyze_cut_timeline, count_references, duration_for_frames,
@@ -968,6 +969,16 @@ def formatter_model_available(model_path):
     return all(path.with_name(f"{match.group(1)}-{index:05d}-of-{shard_count:05d}.gguf").is_file()
                for index in range(1, shard_count + 1))
 
+def magia_model_available():
+    import magia_connection
+    return magia_connection.available(sys.modules[__name__])
+
+
+def run_magia_model(cmd,timeout=60):
+    import magia_connection
+    return magia_connection.run(sys.modules[__name__],cmd,timeout)
+
+
 def formatter_available():
     return bool(FORMATTER_ENDPOINT and FORMATTER_MODEL_ID) or (Path(FORMATTER_BIN).is_file() and formatter_model_available(FORMATTER_MODEL))
 
@@ -1528,9 +1539,9 @@ def ref2va_available():
 for d in (DATA, PROJECTS):
     d.mkdir(parents=True, exist_ok=True)
 
-lock = threading.Lock()
-job_lock = threading.Lock()
-project_save_lock = threading.Lock()
+lock = threading.RLock()
+job_lock = threading.RLock()
+project_save_lock = threading.RLock()
 active_job = None
 active_job_since = 0.0   # wall-clock when active_job was claimed, to spot a phantom
 scene_proc = None
@@ -1543,7 +1554,7 @@ sheet_active = None
 sheet_proc = None      # live h3 subprocess for the active sheet, if any
 sheet_progress = {}
 model_installs = {}
-model_install_lock = threading.Lock()
+model_install_lock = threading.RLock()
 MODEL_INSTALL_STALL_TIMEOUT = max(60, int(os.environ.get("OPENMAGIA_INSTALL_STALL_TIMEOUT", "1800")))
 undo_stacks = {}
 plugin_registry = PluginRegistry(DATA / "plugins.json", DATA / "plugin.log")
@@ -1831,10 +1842,12 @@ def install_model_component(component, update=False):
             except OSError: pass
 
 
-def push_timeline_undo(project):
+def push_timeline_undo(project,include_analysis=False,include_names=False):
     slug = project.get("slug") or active_slug()
     stack = undo_stacks.setdefault(slug, [])
-    stack.append(json.loads(json.dumps({"tracks": project.get("tracks", []), "timelineMagia": project.get("timelineMagia")})))
+    stack.append(json.loads(json.dumps({"tracks": project.get("tracks", []), "timelineMagia": project.get("timelineMagia"), "magiaChatEdits":project.get("magiaChatEdits"), "subtitle_burn_in":project.get("subtitle_burn_in")})))
+    if include_names:stack[-1]['mediaNames']={m['id']:m.get('name') for m in project.get('media',[])}
+    if include_analysis:stack[-1]['mediaAnalysis']={m['id']:{key:m[key] for key in ('transcript','visual_index') if key in m} for m in project.get('media',[])}
     del stack[:-50]
 
 def undo_timeline(project):
@@ -1842,11 +1855,33 @@ def undo_timeline(project):
     if not stack:
         return False
     snapshot = stack.pop()
+    import editor_jobs
+    kept={record['id'] for record in snapshot.get('magiaChatEdits') or []}
+    for record in project.get('magiaChatEdits',[]):
+        if record['id'] not in kept:
+            for job in record.get('jobs',[]):
+                active=editor_jobs.jobs.get(job['id'])
+                if active and active['status'] in ('queued','running'):active['status']='cancelled'
+    if 'mediaNames' in snapshot:
+        expected={change['media_id']:change['after'] for record in project.get('magiaChatEdits',[]) if record['id'] not in kept for change in record.get('changes',[]) if change.get('media_field')}
+        for media in project.get('media',[]):
+            if media['id'] in snapshot['mediaNames'] and (media['id'] not in expected or media.get('name')==expected[media['id']]):media['name']=snapshot['mediaNames'][media['id']]
+    if 'mediaAnalysis' in snapshot:
+        for media in project.get('media',[]):
+            saved=snapshot['mediaAnalysis'].get(media['id'],{})
+            for key in ('transcript','visual_index'):
+                if (media.get(key) or {}).get('user_edited_at'):continue
+                if key in saved:media[key]=saved[key]
+                else:media.pop(key,None)
+    if snapshot.get('subtitle_burn_in') is None:project.pop('subtitle_burn_in',None)
+    else:project['subtitle_burn_in']=snapshot['subtitle_burn_in']
     project["tracks"] = snapshot["tracks"]
     if snapshot.get("timelineMagia") is None:
         project.pop("timelineMagia", None)
     else:
         project["timelineMagia"] = snapshot["timelineMagia"]
+    if snapshot.get('magiaChatEdits') is None:project.pop('magiaChatEdits',None)
+    else:project['magiaChatEdits']=snapshot['magiaChatEdits']
     save_project(project)
     return True
 
@@ -2187,12 +2222,26 @@ def load_project():
         p.setdefault("storyboard_draft", None)
         if not p.get("slug"):
             p["slug"] = slug
+        __import__("generation_context").preserve(p)
         media_repaired = repair_media_paths(p)
         integrity_repaired = repair_generation_media_integrity(p)
         generation_media_repaired = repair_generation_placeholders(p)
         sheets_repaired = repair_completed_sheets(p)
         sheet_views_upgraded = upgrade_sheet_extractions(p)
         sheets_promoted = promote_completed_sheets(p)
+        import editor_jobs
+        for media in p.get('media',[]):
+            for key in ('transcript','visual_index'):
+                analysis=media.get(key) or {}
+                if analysis.get('fingerprint'):
+                    try:valid=analysis['fingerprint']==editor_jobs.fingerprint(abs_media(p,media))
+                    except OSError:valid=False
+                    if not valid:media.pop(key,None)
+        for identifier,preview in list(p.get('color_previews',{}).items()):
+            media=next((m for m in p.get('media',[]) if m['id']==preview.get('media_id')),None)
+            try:valid=bool(media) and preview.get('fingerprint')==editor_jobs.fingerprint(abs_media(p,media))
+            except OSError:valid=False
+            if not valid:p['color_previews'].pop(identifier,None)
         timeline_repaired = repair_timeline_overlaps(p)
         if media_repaired or integrity_repaired or generation_media_repaired or sheets_repaired or sheet_views_upgraded or sheets_promoted or timeline_repaired:
             save_project(p)
@@ -2213,6 +2262,7 @@ def load_project_slug(slug):
     p.setdefault("mediaFolders", [])
     p.setdefault("project_style_skills", [])
     p.setdefault("storyboard_draft", None)
+    __import__("generation_context").preserve(p)
     media_repaired = repair_media_paths(p)
     integrity_repaired = repair_generation_media_integrity(p)
     generation_media_repaired = repair_generation_placeholders(p)
@@ -2320,6 +2370,7 @@ def save_project(p):
     d.mkdir(parents=True, exist_ok=True)
     target = d / "project.json"
     temporary = d / f".project-{uuid.uuid4().hex}.tmp"
+    __import__("generation_context").preserve(p)
     payload = json.dumps(p, indent=2)
     with project_save_lock:
         try:
@@ -4019,6 +4070,7 @@ def add_media(project, src, name, kind, source):
     m = {"id": uuid.uuid4().hex[:10], "asset_uid": uuid.uuid4().hex[:16], "src": rel, "name": name,
          "kind": kind, "source": source, "duration": info["duration"],
          "w": info["w"], "h": info["h"], "hasAudio": info["hasAudio"]}
+    m.update({key:info.get(key) for key in ("color_transfer","color_primaries","color_space","color_range","pix_fmt","bits_per_raw_sample")})
     project["media"].append(m)
     return m
 
@@ -4225,12 +4277,12 @@ def timeline_end(project, track_id=None):
         if track_id and t["id"] != track_id:
             continue
         for c in t["clips"]:
-            end = max(end, c["start"] + (c["out"] - c["in"]))
+            end = max(end, c["start"] + clip_duration(c))
     return end
 
 
 def clip_duration(clip):
-    return max(0.05, float(clip.get("out", 0)) - float(clip.get("in", 0)))
+    return max(0.05, speed_map.duration(clip))
 
 
 def clip_ranges_overlap(start, duration, other):
@@ -5153,6 +5205,7 @@ def run_music_job(scene_id, project):
             m["generation"] = {"prompt": scene.get("prompt", ""), "params": dict(scene.get("params") or {}),
                                "prompt_skill_id": scene.get("prompt_skill_id"), "type": "music",
                                "engine": "ace-music" if ace else "yue2",
+                               "performed_lyrics": compiled["request"].get("lyrics", ""),
                                "music": {"summary": yue_prompts.music_request_summary(compiled["request"]),
                                          "estimated_seconds": audit.get("estimated_seconds"),
                                          "plan_mode": audit.get("plan_mode"),
@@ -6067,6 +6120,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
             return self._serve_file(f, self._ctype(f.suffix.lower()))
+        if p == '/api/editor-connection':
+            return self._json({'mcpServers':{'openmagia':{'command':sys.executable,'args':[str(ROOT/'openmagia_mcp.py')],'env':{'OPENMAGIA_URL':f'http://127.0.0.1:{PORT}'}}}})
         if p == "/api/plugins":
             return self._json({"plugins": plugin_registry.list(), "store": {"status": "coming-soon"}, "bundled": [{"name": "OBS Output", "path": str(ROOT / "plugins" / "obs-output")}]})
         if p == "/api/plugins/logs":
@@ -6200,11 +6255,40 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(reveal_in_finder(path))
             except Exception as e:
                 return self._json({"error": str(e)}, 400)
-        f = ROOT / p.lstrip("/")
+        f = (ROOT / p.lstrip("/")).resolve()
+        if f != ROOT.resolve() and ROOT.resolve() not in f.parents:
+            return self.send_error(403)
         return self._serve_file(f, self._ctype(f.suffix.lower()))
 
     def do_POST(self):
         p = self.path.split("?")[0]
+        if p == '/api/clips':
+            try:
+                import editor_routes
+                return self._json(editor_routes.manual(self,sys.modules[__name__],'add',self._body()))
+            except (ValueError,KeyError,TypeError) as exc:
+                return self._json({'error':str(exc)},400)
+        if p.startswith('/api/editor/'):
+            try:
+                import editor_routes
+                return self._json(editor_routes.handle(self,sys.modules[__name__],p.rsplit('/',1)[-1],self._body()))
+            except (ValueError,KeyError,TypeError,OSError) as exc:
+                return self._json({'error':str(exc)},400)
+        if p == "/api/timeline-preview":
+            try:
+                from timeline_previews import contact_sheet
+                body = self._body()
+                project = load_project()
+                media = next((m for m in project.get("media", []) if m["id"] == body.get("media_id")), None)
+                if not media or media.get("kind") != "video":
+                    return self._json({"error": "Video not found"}, 404)
+                source = abs_media(project, media).resolve()
+                if proj_dir(project["slug"]).resolve() not in source.parents:
+                    return self._json({"error": "Invalid media path"}, 400)
+                result = contact_sheet(source, proj_media_dir(project) / "thumbs", media.get("duration"))
+                return self._json({**result, "url": "/media/thumbs/" + result["file"]})
+            except (OSError, ValueError) as exc:
+                return self._json({"error": str(exc)}, 400)
         if p == "/api/plugins/load":
             try:
                 return self._json(plugin_registry.install(self._body().get("path") or ""))
@@ -6842,6 +6926,9 @@ class Handler(BaseHTTPRequestHandler):
                  "source_frame": str(b.get("source_frame") or "last"), "status": "idle", "error": None,
                  "media": None, "mediaId": None, "clipId": None,
                  "first_frame": None, "last_frame": None}
+            if generation_type == "music" and isinstance(b.get('music_context'),dict):
+                context=b['music_context'];known={m['id'] for m in proj.get('media',[])}
+                s['music_context']={'source_media_ids':[str(i) for i in context.get('source_media_ids',[])[:30] if i in known],'purpose':str(context.get('prompt') or '')[:4000]}
             if timing_repaired:
                 s["warning"] = f"CUT timing was fitted automatically to {params['frames'] / FPS:.2f} seconds."
             if generation_type == "music":
@@ -7122,6 +7209,8 @@ class Handler(BaseHTTPRequestHandler):
                     "keyframes": b.get("keyframes"),
                     "transformLayers": b.get("transformLayers", []),
                     "color": b.get("color"),
+                    "speed": b.get("speed"),
+                    "subtitles": bool(b.get("subtitles",False)),
                     "blur": b.get("blur"),
                     "mask": b.get("mask"),
                     "audioFade": b.get("audioFade", {"in": 0.0, "out": 0.0}),
@@ -7189,6 +7278,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_PUT(self):
         p = self.path.split("?")[0]
         b = self._body()
+        match = re.fullmatch(r'/api/clips/([\w-]+)',p)
+        if match and set(b).issubset(__import__('editor_service').EDIT_FIELDS | {'trackId'}):
+            try:
+                import editor_routes
+                return self._json(editor_routes.manual(self,sys.modules[__name__],'update',b,match.group(1)))
+            except (ValueError,KeyError,TypeError,StopIteration) as exc:
+                return self._json({'error':str(exc)},400)
         mp = re.match(r"^/api/projects/([\w-]+)$", p)
         if mp:
             try:
@@ -7311,7 +7407,7 @@ class Handler(BaseHTTPRequestHandler):
                             if not isinstance(categories, list) or any(key not in MAGIA_CATEGORY_KEYS for key in categories):
                                 return self._json({"error": "Unknown effect category"}, 400)
                             restore_magia_effects(c, categories)
-                        for k in ("start", "in", "out", "zoom", "position", "muted", "detached", "audioClipId", "audioFade", "audioProcessing", "volume"):
+                        for k in ("start", "in", "out", "zoom", "position", "muted", "detached", "audioClipId", "audioFade", "audioProcessing", "volume", "speed"):
                             if k in b:
                                 c[k] = b[k]
                         if "motion" in b:
@@ -7345,6 +7441,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         p = self.path.split("?")[0]
+        match = re.fullmatch(r'/api/clips/([\w-]+)',p)
+        if match:
+            try:
+                import editor_routes
+                return self._json(editor_routes.manual(self,sys.modules[__name__],'delete',{},match.group(1)))
+            except (ValueError,KeyError,TypeError) as exc:
+                return self._json({'error':str(exc)},400)
+
         model_installation = re.match(r"^/api/models/installations/([a-z0-9-]+)$", p)
         if model_installation:
             try: return self._json(uninstall_managed_model(model_installation.group(1)))

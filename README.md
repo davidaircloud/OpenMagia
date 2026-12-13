@@ -77,7 +77,21 @@ Trim, split, freeze, layer, detach audio, and arrange clips on a multi-track tim
 - **Perform live** with a persistent Loop toggle and clean program output for OBS window and browser-audio capture. [Setup guide](docs/LIVE_PERFORMANCE.md).
 - **Extend locally** with permissioned plugins and reusable prompt skills.
 
+## Editing automation
+
+OpenMagia combines local AI video, image and music generation with a manual editor and guided editing automation. The product is human-crafted in design from the beginning, with a no-frills interface.
+
+- Magia chat answers capability questions, inspects framing and neighboring shots, and proposes reversible color, animation, speed, transition, effect and audio edits.
+- Three-way Shadows/Midtones/Highlights wheels, imported LUTs, HDR/Log input transforms, source-aware dissolves, filmstrip thumbnails, editable masks and speed ramps share the same preview/export pipeline.
+- Word-timed subtitles, SRT/VTT export, optional burn-in, dialogue search and macOS Vision screen indexing.
+- Generated media retain portable prompts, settings, seed and song lyrics. Preview them in the Inspector. Ask Magia to suggest a soundtrack from the video brief, or align saved song lyrics to measured audio words for reviewed captions. Unmatched lyrics are reported rather than assigned invented timestamps.
+- Built-in MCP server: Settings → Magia & agents provides client configuration, setup instructions and a connection test. Use an on-device model or a compatible model endpoint. Agents can discover and operate the supported Inspector controls after confirmation.
+
+See [the Inspector agent guide](docs/INSPECTOR_AGENTS.md) and [Magia chat](docs/MAGIA_CHAT.md). HDR/Log are normalized to Rec.709 output; camera Log requires a suitable imported input LUT. Music generation remains a separate action after reviewing the draft.
+
 ## Install
+
+The latest editing build is on `feat/fastvideo-mlx`; the matching Pinokio launcher uses the same branch. Existing projects remain local and are excluded from Git.
 
 ### Requirements
 
@@ -114,7 +128,7 @@ Songs come from [YuE 2](https://github.com/multimodal-art-projection/YuE) (m-a-p
 Upstream validates YuE 2 on Linux · NVIDIA · 24 GB. OpenMagia measured the Apple Silicon path itself rather than inheriting that claim; the numbers live in [the music design record](docs/YUE_MUSIC_INTEGRATION.md). A song has **no length, tempo, key, reference-audio, or negative-prompt control**, because the model exposes none — tempo and key belong in the style sentence, and YuE 2 decides how long the result is.
 
 ```bash
-git clone https://github.com/davidaircloud/OpenMagia.git
+git clone --branch feat/fastvideo-mlx https://github.com/davidaircloud/OpenMagia.git
 cd OpenMagia
 git clone https://github.com/antirez/h3.c
 ./install.sh

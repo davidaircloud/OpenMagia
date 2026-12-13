@@ -9,6 +9,7 @@ ffmpeg: xfade for base-track transitions, overlay for upper video tracks, and
 acrossfade/amix for audio.
 """
 import json
+import speed_map
 import math
 import os
 import re
@@ -38,16 +39,21 @@ def probe(path):
     """Return {duration, w, h, hasAudio} for a media file."""
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
-        r = run(["ffmpeg", "-hide_banner", "-i", str(path), "-f", "null", "-"])
+        r = run(["ffmpeg", "-hide_banner", "-i", str(path)])
         text = r.stderr or ""
         duration = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
         video = re.search(r"Stream[^\n]*Video:[^\n]*?\b(\d{2,5})x(\d{2,5})\b", text)
         has_audio = bool(re.search(r"Stream[^\n]*Audio:", text))
         seconds = ((int(duration.group(1)) * 60 + int(duration.group(2))) * 60 + float(duration.group(3))) if duration else 0.0
         return {"duration": seconds, "w": int(video.group(1)) if video else 0,
-                "h": int(video.group(2)) if video else 0, "hasAudio": has_audio}
+                "h": int(video.group(2)) if video else 0, "hasAudio": has_audio,
+                "color_transfer":"smpte2084" if 'smpte2084' in text else 'arib-std-b67' if 'arib-std-b67' in text else 'bt709' if 'bt709' in text else None,
+                "color_primaries":"bt2020" if 'bt2020' in text else 'bt709' if 'bt709' in text else None,
+                "color_space":"bt2020nc" if 'bt2020nc' in text else 'bt709' if 'bt709' in text else None,
+                "color_range":"tv" if '(tv' in text else 'pc' if '(pc' in text else None,
+                "pix_fmt":(re.search(r'Video:[^\n]*?\b((?:yuv|gbr|rgb|bgr)[a-z0-9]+)',text).group(1) if re.search(r'Video:[^\n]*?\b((?:yuv|gbr|rgb|bgr)[a-z0-9]+)',text) else None)}
     r = run([ffprobe, "-v", "error", "-select_streams", "v:0",
-             "-show_entries", "stream=width,height", "-show_entries", "format=duration",
+             "-show_entries", "stream=width,height,color_transfer,color_primaries,color_space,color_range,pix_fmt,bits_per_raw_sample", "-show_entries", "format=duration",
              "-of", "json", str(path)])
     try:
         d = json.loads(r.stdout)
@@ -60,7 +66,10 @@ def probe(path):
              "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)])
     has_audio = "audio" in (a.stdout or "")
     return {"duration": dur, "w": int(st.get("width") or 0),
-            "h": int(st.get("height") or 0), "hasAudio": has_audio}
+            "h": int(st.get("height") or 0), "hasAudio": has_audio,
+            "color_transfer":st.get("color_transfer"),"color_primaries":st.get("color_primaries"),
+            "color_space":st.get("color_space"),"color_range":st.get("color_range"),
+            "pix_fmt":st.get("pix_fmt"),"bits_per_raw_sample":st.get("bits_per_raw_sample")}
 
 
 def fit_generation_anchor(src, out, width, height):
@@ -258,7 +267,29 @@ def _transform_keyframe_vf(clip, canvas, still=False):
             f"zoompan=z='{zoom}':x='{x}':y='{y}':d={frames if still else 1}:s={W}x{H}:fps={FPS}"]
 
 
+def _lut_filter(path):
+    # The service permits only content-addressed project-owned LUTs. Escape
+    # FFmpeg's two filter parser layers for otherwise ordinary project paths.
+    path = str(path).replace("\\", "\\\\").replace("'", "'\\\\''").replace(":", "\\:")
+    return "lut3d=file='" + path + "':interp=tetrahedral"
+
+
 def _color_vf(clip):
+    c = clip.get("color") or {}
+    filters = []
+    profile = c.get('input', 'auto')
+    transfer = clip.get('_transfer') if profile == 'auto' else {'pq':'smpte2084','hlg':'arib-std-b67'}.get(profile)
+    if transfer in ('smpte2084','arib-std-b67'):
+        filters += [f'zscale=primariesin=9:transferin={16 if transfer == "smpte2084" else 18}:matrixin=9:transfer=8:matrix=0:primaries=9:rangein=limited:range=full:npl=100', 'format=gbrpf32le', 'zscale=p=bt709', 'tonemap=tonemap=mobius:desat=0', 'zscale=t=bt709:m=bt709:r=tv', 'format=yuv444p10le']
+    if profile == 'log' and not c.get('input_lut'):
+        raise ValueError('Choose the camera Log-to-Rec.709 input LUT')
+    if c.get('input_lut'): filters.append(_lut_filter(c['input_lut']))
+    filters += _grade_vf(clip)
+    if c.get('enabled',True) and c.get('lut'): filters.append(_lut_filter(c['lut']))
+    return filters
+
+
+def _grade_vf(clip):
     """Native FFmpeg equivalent of the browser's non-destructive color panel."""
     c = clip.get("color") or {}
     if not c or c.get("enabled", True) is False:
@@ -279,6 +310,18 @@ def _color_vf(clip):
         g = tint * .10
         b = -temperature * .12 - tint * .025
         filters.append(f"colorbalance=rs={r:.4f}:gs={g:.4f}:bs={b:.4f}:rm={r:.4f}:gm={g:.4f}:bm={b:.4f}")
+    wheels=c.get('wheels') or {}
+    if any(abs(float(v or 0))>.0001 for wheel in wheels.values() for v in wheel.values()):
+        offsets=[]
+        for name in ('shadows','midtones','highlights'):
+            wheel=wheels.get(name) or {};x=max(-1,min(1,float(wheel.get('x',0))));y=max(-1,min(1,float(wheel.get('y',0))))
+            offsets.append(((x+y*.5)*.25,(-x*.5+y*.5)*.25,(-x*.5-y)*.25))
+        weights=('clip((128-val)/128,0,1)','1-abs(clip(val,0,255)-128)/128','clip((val-128)/127,0,1)')
+        expressions=[]
+        for index,channel in enumerate('rgb'):
+            terms=['val']+[f"({weights[i]})*{offsets[i][index]*255:.6f}" for i in range(3)]
+            expressions.append(channel+"='clip("+'+'.join(terms)+",0,255)'")
+        filters.append('format=rgb24,lutrgb='+':'.join(expressions))
     return filters
 
 
@@ -353,6 +396,23 @@ def _cover_vf(zoom, canvas):
     return filters
 
 
+def transition_handle(clip, media, seconds):
+    """Unused source after trim, at final ramp rate; authored timeline stays fixed."""
+    if _is_image(media['src']):return None
+    rate=speed_map.segments(clip)[-1][2]
+    available=max(0,float(media.get('duration') or 0)-float(clip['out']))
+    length=min(seconds,available/rate)
+    if length<1/FPS:return None
+    import copy
+    tail=copy.deepcopy(clip);tail.update(id=clip['id']+'-handle',start=0,**{'in':clip['out'],'out':clip['out']+length*rate})
+    tail['speed']={'start':rate,'end':rate}
+    # Hold the authored framing while source footage continues through the join.
+    for frames in [tail.get('keyframes')]+[layer.get('keyframes') for layer in tail.get('transformLayers',[])]:
+        if frames and frames.get('points'):
+            point=max(frames['points'],key=lambda p:p.get('at',0));frames['points']=[{**point,'at':0},{**point,'at':1}]
+    return tail
+
+
 def render_video_pre(clip, media, canvas, outdir, mode="cover"):
     """Render one video-track clip to a normalized intermediate mp4.
 
@@ -362,10 +422,11 @@ def render_video_pre(clip, media, canvas, outdir, mode="cover"):
     Freeze (image) media is looped for the clip duration.
     """
     out = Path(outdir) / f"{clip['id']}.mp4"
-    dur = max(0.04, float(clip["out"]) - float(clip["in"]))
+    dur = _clip_dur(clip)
     W, H = canvas["width"], canvas["height"]
     zoom = max(0.1, float(clip.get("zoom", 1.0)))
     src = media["src"]
+    clip = {**clip, "_transfer": media.get("color_transfer")}
 
     if mode == "contain":
         # PiP: width scales with zoom, height keeps aspect (even dimension)
@@ -395,7 +456,7 @@ def render_video_pre(clip, media, canvas, outdir, mode="cover"):
                    "-pix_fmt", "yuv420p", str(out)]
     else:
         keyframe_vf = _transform_keyframe_vf(clip, canvas) if mode == "cover" else None
-        vf = [f"trim=start={clip['in']:.3f}:end={clip['out']:.3f}", "setpts=PTS-STARTPTS"] + (
+        vf = [f"trim=start={clip['in']:.3f}:end={clip['out']:.3f}", "setpts=PTS-STARTPTS", speed_map.video_filter(clip)] + (
               keyframe_vf if keyframe_vf else [scale]) + _color_vf(clip) + _blur_vf(clip) + (
               _position_vf(clip, canvas) if mode == "cover" else []) + (
               _base_mask_vf(clip, canvas) if mode == "cover" else []) + tail
@@ -430,7 +491,13 @@ def render_audio_pre(clip, media, outdir):
     fades = clip.get("audioFade") or {}
     fade_in = min(duration, max(0.0, float(fades.get("in", 0.0))))
     fade_out = min(duration, max(0.0, float(fades.get("out", 0.0))))
-    filters = [f"atrim=start={clip['in']:.3f}:end={clip['out']:.3f}", "asetpts=PTS-STARTPTS"]
+    parts = speed_map.segments(clip)
+    graph = []
+    for i, (x, y, rate, start, length) in enumerate(parts):
+        graph.append(f"[0:a]atrim=start={x:.12f}:end={y:.12f},asetpts=PTS-STARTPTS,{speed_map.tempo(rate)},apad,atrim=duration={length:.12f}[speed{i}]")
+    labels = ''.join(f'[speed{i}]' for i in range(len(parts)))
+    graph.append(f"{labels}concat=n={len(parts)}:v=0:a=1[retimed]")
+    filters = []
     volume = max(0.0, min(2.0, float(clip.get("volume", 1.0))))
     if volume != 1.0:
         filters.append(f"volume={volume:.3f}")
@@ -449,8 +516,13 @@ def render_audio_pre(clip, media, outdir):
         filters.append(f"afade=t=in:st=0:d={fade_in:.3f}")
     if fade_out > 0:
         filters.append(f"afade=t=out:st={max(0.0, duration-fade_out):.3f}:d={fade_out:.3f}")
-    cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(src), "-vn",
-           "-af", ",".join(filters), "-c:a", "aac", "-b:a", "192k", str(out)]
+    filters += ['apad',f'atrim=duration={duration:.12f}']
+    if len(parts)==1:
+        filters = [f"atrim=start={clip['in']:.12f}:end={clip['out']:.12f}", 'asetpts=PTS-STARTPTS',speed_map.tempo(parts[0][2])] + filters
+        audio_args=['-af',','.join(filters)]
+    else:
+        audio_args=['-filter_complex', ';'.join(graph + ['[retimed]' + (','.join(filters) or 'anull') + '[audio]']), '-map','[audio]']
+    cmd = ['ffmpeg','-y','-v','error','-i',str(src),'-vn',*audio_args,'-c:a','aac','-b:a','192k',str(out)]
     r = run(cmd)
     if r.returncode != 0 or not out.exists() or not probe(out).get("hasAudio"):
         raise RuntimeError(f"pre-render audio failed: {r.stderr.strip()[-400:]}")
@@ -458,7 +530,7 @@ def render_audio_pre(clip, media, outdir):
 
 
 def _clip_dur(clip):
-    return max(0.04, float(clip["out"]) - float(clip["in"]))
+    return max(0.04, speed_map.duration(clip))
 
 
 def _transition_for(clip, edge="start"):
@@ -552,8 +624,19 @@ def export_project(project, root):
         mm = dict(m)
         src = Path(m["src"])
         mm["src"] = str(src if src.is_absolute() else (root / src))
+        if "color_transfer" not in mm: mm.update({k:v for k,v in probe(mm["src"]).items() if k.startswith("color_")})
         media[m["id"]] = mm
-    tracks = project.get("tracks", [])
+    import copy
+    tracks = copy.deepcopy(project.get("tracks", []))
+    for track in tracks:
+        for clip in track.get('clips',[]):
+            color = clip.get('color') or {}
+            for key in ('lut','input_lut'):
+                if color.get(key):
+                    lut = (root / color[key]).resolve()
+                    if root.resolve() not in lut.parents or not lut.is_file(): raise ValueError('Missing project LUT')
+                    color[key] = str(lut)
+
     canvas = project.get("canvas", {"width": 512, "height": 512})
     media_dir = root / "media"
     pre = media_dir / "pre"
@@ -626,6 +709,16 @@ def export_project(project, root):
     if base is None:
         raise RuntimeError("no video clips on the timeline")
 
+    handles={}
+    ordered=sorted(base["clips"],key=lambda c:c["start"])
+    for outgoing,incoming in zip(ordered,ordered[1:]):
+        if abs(outgoing["start"]+_clip_dur(outgoing)-incoming["start"])<.05:
+            tr=_transition_for(incoming,"start")
+            seconds=min(float(tr.get("dur",0)),_clip_dur(incoming)) if tr.get("type","cut")!="cut" else 0
+            tail=transition_handle(outgoing,media[outgoing["mediaId"]],seconds) if seconds else None
+            if tail:
+                render_video_pre(tail,media[outgoing["mediaId"]],canvas,pre)
+                handles[outgoing["id"]]=tail
     # Pre-render every clip.
     for t in vtracks:
         for c in t["clips"]:
@@ -661,9 +754,17 @@ def export_project(project, root):
         # vs 1/12288); xfade rejects mismatched timebases, so force a common one.
         norm = f"[b{i}]"
         adjacent = i > 0 and abs(float(c["start"]) - (float(base_clips[i-1]["start"]) + _clip_dur(base_clips[i-1]))) < .05
-        edge_filters = ([] if adjacent else _edge_vf(c, "start")) + _edge_vf(c, "end")
+        following=base_clips[i+1] if i+1<len(base_clips) else None
+        joining=following and abs(c["start"]+_clip_dur(c)-following["start"])<.05 and _transition_for(following,"start").get("type","cut")!="cut"
+        edge_filters = ([] if adjacent else _edge_vf(c, "start")) + ([] if joining else _edge_vf(c, "end"))
         normalize = [f"fps={FPS}", f"settb=1/{FPS}", *edge_filters, "format=gbrp"]
         fc.append(f"[{idx}:v]{','.join(normalize)}{norm}")
+        if c['id'] in handles:
+            tail=handles[c['id']];hi=add_input(pre / f"{tail['id']}.mp4")
+            hn=f"[handle{i}]";extended=f"[extended{i}]"
+            fc.append(f"[{hi}:v]fps={FPS},settb=1/{FPS},format=gbrp{hn}")
+            fc.append(f"{norm}{hn}concat=n=2:v=1:a=0{extended}")
+            norm=extended
         if prev is None:
             initial_gap = max(0.0, float(c["start"]))
             if initial_gap > 1.0 / FPS:
@@ -695,12 +796,12 @@ def export_project(project, root):
                 fc.append(f"{prev}{norm}concat=n=2:v=1:a=0{out}")
                 combined += base_durs[i]
         else:
-            # Hold the outgoing final frame after its authored endpoint. Blend
-            # during the incoming clip's opening window; never consume time.
+            # Source handles continue outgoing motion. Pad only after handles end;
+            # xfade trims the padding at the authored incoming endpoint.
             tdur = min(tdur, _clip_dur(c))
             offset = float(c["start"])
             held = f"[hold{i}]"
-            fc.append(f"{prev}tpad=stop_mode=clone:stop_duration={tdur+1/FPS:.9f}{held}")
+            fc.append(f"{prev}tpad=stop_mode=clone:stop_duration={tdur+1/FPS:.9f},fps={FPS},settb=1/{FPS}{held}")
             fc.append(f"{held}{norm}xfade={_join_transition(ttype)}:duration={tdur:.9f}:offset={offset:.9f}{out}")
             combined = offset + base_durs[i]
         prev = out
@@ -802,6 +903,11 @@ def export_project(project, root):
     # a whole frame so a clip on any visible lane can never be chopped.
     video_dur = math.ceil(max(0.04, total) * FPS) / FPS
 
+    import editor_service
+    cues = editor_service.subtitle_cues(project)
+    subtitle_file = pre / 'subtitles.srt'
+    if cues: subtitle_file.write_text(editor_service.subtitle_text(project),encoding='utf-8')
+
     # ---- Mux ----
     project_label = re.sub(r"[^A-Za-z0-9]+", "-", str(project.get("name") or "project")).strip("-")[:48] or "project"
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -813,6 +919,7 @@ def export_project(project, root):
         suffix += 1
     # The base video may be a raw input stream (single clip, no transition or
     # overlay) rather than a filter output. Map it as an input in that case.
+    subtitle_index = add_input(subtitle_file) if cues else None
     video_map = video_out[1:-1] if re.match(r"^\[\d+:v\]$", video_out) else video_out
     cmd = ["ffmpeg", "-y", "-v", "error"] + inputs
     if fc:
@@ -820,11 +927,20 @@ def export_project(project, root):
     cmd += ["-map", video_map]
     if audio_map:
         cmd += ["-map", audio_map, "-c:a", "aac", "-b:a", "192k"]
+    if subtitle_index is not None:
+        cmd += ['-map',f'{subtitle_index}:s:0','-c:s','mov_text','-metadata:s:s:0','language=und']
+    cmd += ["-color_primaries","bt709","-color_trc","bt709","-colorspace","bt709"]
     cmd += ["-r", str(FPS), "-fps_mode", "cfr", "-t", f"{video_dur:.3f}", "-c:v", "libx264", "-crf", "18", "-preset", "medium",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_mp4)]
     r = run(cmd)
     if r.returncode != 0 or not out_mp4.exists():
         raise RuntimeError(f"compose failed: {r.stderr.strip()[-700:]}")
+    if cues and project.get('subtitle_burn_in'):
+        burned = out_mp4.with_name(out_mp4.stem+'-subtitled.mp4')
+        escaped = str(subtitle_file).replace("\\","\\\\").replace(":","\\:").replace("'","'\\\\''")
+        result = run(['ffmpeg','-y','-v','error','-i',str(out_mp4),'-vf',"subtitles=filename='"+escaped+"'",'-c:v','libx264','-crf','18','-c:a','copy','-movflags','+faststart',str(burned)])
+        if result.returncode: raise RuntimeError('Subtitle burn-in failed: '+result.stderr[-500:])
+        out_mp4 = burned
     return "/media/" + out_mp4.name
 
 

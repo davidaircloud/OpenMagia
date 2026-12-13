@@ -11,7 +11,7 @@ class PromptComposerUiTests(unittest.TestCase):
         self.assertIn('<section class="optionalStyle" id="sharedStyleDetails">', html)
         self.assertIn('id="sharedStyleEnabled"', html)
         self.assertLess(html.index('id="genPrompt"'), html.index('id="sharedStyleDetails"'))
-        self.assertIn('<span>PROMPT</span>', html)
+        self.assertIn('<span>Prompt</span>', html)
         self.assertNotIn('SCENE PROMPT', html)
         video_composer = html[html.index('id="videoGenerationControls"'):html.index('id="musicGenerationControls"')]
         self.assertNotIn('<span class="scopeLabel">DIRECTION</span>', video_composer)

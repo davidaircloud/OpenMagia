@@ -54,10 +54,10 @@
         <button class="tbtn" id="toEnd" title="Jump to end (End)"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5l11 7-11 7z"/></svg></button>
         <div id="timecode">00:00.000 <small>/ 00:00.000</small></div>
         <div class="spacer"></div>
-        <button class="tbtn" id="pluginsBtn" title="Plugins" aria-label="Open plugins"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8.5 3.5v4h-4v4a2.5 2.5 0 1 0 0 5v4h4v-2a2.5 2.5 0 1 1 5 0v2h4v-4h2a2.5 2.5 0 1 0 0-5h-2v-4h-4v-2a2.5 2.5 0 1 0-5 0v2"/></svg></button>
+        <button class="tbtn" id="pluginsBtn" hidden title="Plugins" aria-label="Open plugins"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8.5 3.5v4h-4v4a2.5 2.5 0 1 0 0 5v4h4v-2a2.5 2.5 0 1 1 5 0v2h4v-4h2a2.5 2.5 0 1 0 0-5h-2v-4h-4v-2a2.5 2.5 0 1 0-5 0v2"/></svg></button>
         <button class="tbtn" id="loopBtn" title="Loop the whole timeline" aria-label="Loop timeline" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 014-4h14M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 01-4 4H3"/></svg><span>Loop</span></button>
         <button class="tbtn" id="programOutputBtn" title="Open clean preview for OBS">Preview ↗</button>
-        <div class="tlabel" style="margin-left:4px">MUTE</div>
+        <div class="tlabel" style="margin-left:4px">Mute</div>
         <button class="tbtn" id="muteBtn" title="Mute all audio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5L6 9H2v6h4l5 4zM23 9l-6 6M17 9l6 6"/></svg></button>
       </div>
     </div>
@@ -71,7 +71,7 @@
         <button id="mediaNewFolder">Folder</button><button id="importBtn">Import</button>
       </div>
       <div id="mediaToolbar">
-        <input id="mediaSearch" placeholder="Search media">
+        <input id="mediaSearch" placeholder="Search names, dialogue or screen">
         <div id="mediaSortWrap">
           <button id="mediaSortBtn" title="Sort and view">
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h9M3 15h5"/></svg>
@@ -110,13 +110,13 @@
 
     <!-- generation -->
     <div class="card" id="generate">
-      <div class="chead generateTypeHead"><h3>Generate</h3><label><span>Type</span><select id="genType" class="txt" aria-label="Generation type"><option value="video" selected>Video</option><option value="storyboard">Storyboard</option><option value="image">Image (Beta)</option><option value="music">Music</option></select></label></div>
+      <div class="chead generateTypeHead"><label><span>Type</span><select id="genType" class="txt" aria-label="Generation type"><option value="video" selected>Video</option><option value="storyboard">Storyboard</option><option value="image">Image (Beta)</option><option value="music">Music</option></select></label></div>
       <div class="generateScroll">
       <div id="generationTypeNotice" class="generationTypeNotice" hidden></div>
       <div id="modelCapabilityNotice" class="modelCapabilityNotice" role="status" hidden></div>
       <div id="videoGenerationControls">
       <section class="h3Composer">
-        <label class="composerPromptLabel" for="genPrompt"><span>PROMPT</span></label>
+        <label class="composerPromptLabel" for="genPrompt"><span>Prompt</span></label>
         <div id="activePromptSkills" class="activePromptSkills"></div>
         <textarea class="txt" id="genPrompt" placeholder="Describe the scene, action, camera, dialogue or visible text…"></textarea>
         <div class="composerContext"><div id="genChars" class="contextChips"></div><button id="castPickerBtn" class="contextAdd">＋ Add cast</button><div id="genRefs" class="referenceChips"></div><button id="referencePickerBtn" class="contextAdd">＋ Add references</button><div class="sourceContext"><button id="sourcePickerBtn" class="contextAdd">＋ Continue frame from media</button><button id="sourceClearBtn" aria-label="Remove opening reference">×</button></div></div>
@@ -162,11 +162,11 @@
            negative-prompt field here, because the model has no such argument. -->
       <div id="musicGenerationControls" hidden>
         <section class="h3Composer musicPromptCard">
-          <label class="composerPromptLabel" for="musicPrompt"><span>PROMPT</span></label>
+          <label class="composerPromptLabel" for="musicPrompt"><span>Prompt</span></label>
           <textarea class="txt" id="musicPrompt" placeholder="Describe the song: genre, instruments, vocal character, language, intended tempo…"></textarea>
           <div class="composerBar"><button id="musicRefineBtn" class="composerTool refineAction" type="button">✦ Refine</button></div>
           <div class="activePromptSkills" id="activeMusicSkill"></div>
-          <div class="fld musicLyricsField"><span><span class="scopeLabel">LYRICS</span><button id="musicLyricsRefineBtn" class="inlineRefine" type="button">✦ Write with model</button></span>
+          <div class="fld musicLyricsField"><span><span class="scopeLabel">Lyrics</span><button id="musicLyricsRefineBtn" class="inlineRefine" type="button">✦ Write with model</button></span>
             <textarea class="txt" id="musicLyrics" rows="8" spellcheck="false" aria-label="Lyrics" placeholder="[Verse]&#10;your lines&#10;&#10;[Chorus]&#10;your hook"></textarea>
           </div>
           <div class="generationGrid musicGrid">
@@ -231,33 +231,15 @@
 </footer>
 
 <div id="timelineMagiaSheet" aria-hidden="true">
-  <button id="timelineMagiaScrim" class="sheetScrim" aria-label="Close timeline Magia"></button>
-  <aside class="sheetPanel timelineMagiaPanel" role="dialog" aria-modal="true" aria-labelledby="timelineMagiaTitle">
-    <div class="sheetHead"><div><h2 id="timelineMagiaTitle">Magia</h2><p>Polish the timeline with editable effects.</p></div><button id="timelineMagiaClose" class="sheetClose" aria-label="Close">×</button></div>
-    <div class="sheetPanelBody timelineMagiaBody">
-      <input id="timelineMagiaMode" type="hidden" value="stack">
-      <label>Apply to<select id="timelineMagiaScope" class="txt"><option value="timeline">Entire timeline</option><option value="selected">Selected clip</option></select><small id="timelineMagiaScopeHint" class="magiaFieldHint"></small></label>
-      <section class="timelineMagiaRecipes"><label for="timelineMagiaRecipe">Treatment</label><select id="timelineMagiaRecipe" class="txt"><option value="subtle">Subtle polish</option><option value="narrative">Narrative flow</option><option value="social">Social energy</option><option value="cinematic">Cinematic</option><option value="audio-first">Audio-first clarity</option></select><button id="timelineMagiaExampleToggle" type="button" class="sheetFolderBack">View treatment details</button></section>
-      <label>Tell Magia what you want<textarea id="timelineMagiaDirection" class="txt" placeholder="For example: calm pacing, longer fades, warm color, and gentle motion…"></textarea><small class="magiaFieldHint">Optional. Describe the mood, rhythm, transitions, picture, or sound you want.</small></label>
-      <section class="magiaOptions"><div class="magiaOptionsHead"><div><strong>Effects</strong><small id="magiaOptionsCount">None selected</small></div><div><button id="timelineMagiaSelectAll" type="button">Select all</button><button id="timelineMagiaClearAll" type="button">Clear</button></div></div><div class="timelineMagiaSkillGroup"><h3>Picture</h3><div class="timelineMagiaSkills" aria-label="Picture editing skills">
-        <label><input type="checkbox" data-timeline-magia-option="transitions"><span><strong>Transitions</strong><small>Blend compatible clip edges.</small></span></label>
-        <label><input type="checkbox" data-timeline-magia-option="transforms"><span><strong>Motion & reframing</strong><small>Stack a transform lane on each clip.</small></span></label>
-        <label><input type="checkbox" data-timeline-magia-option="color"><span><strong>Color</strong><small>Balance clips into one look.</small></span></label>
-        <label><input type="checkbox" data-timeline-magia-option="overlays"><span><strong>Cutaway overlays</strong><small>Add brief full-frame visual accents.</small></span></label>
-      </div></div>
-      <div class="timelineMagiaSkillGroup"><h3>Rhythm</h3><div class="timelineMagiaSkills oneColumn" aria-label="Rhythm editing skills">
-        <label><input type="checkbox" data-timeline-magia-option="pacing"><span><strong>Pacing</strong><small>Tighten gaps and preserve legal clip timing.</small></span></label>
-      </div></div>
-      <div class="timelineMagiaSkillGroup"><h3>Sound</h3><div class="timelineMagiaSkills" aria-label="Sound editing skills">
-        <label><input type="checkbox" data-timeline-magia-option="audio"><span><strong>Edge fades</strong><small>Smooth audio at clip boundaries.</small></span></label>
-        <label><input type="checkbox" data-timeline-magia-option="audio_cleanup"><span><strong>Voice cleanup</strong><small>Export only · reduce noise and control speech dynamics.</small></span></label>
-        <label><input type="checkbox" data-timeline-magia-option="loudness"><span><strong>Loudness</strong><small>Export only · normalize programme level and peaks.</small></span></label>
-      </div></div>
-      </section>
-      <div id="timelineMagiaPlan" class="timelineMagiaPlan" aria-live="polite"></div>
-      <section id="timelineMagiaExamples" class="timelineMagiaExamples" hidden></section>
+  <button id="timelineMagiaScrim" class="sheetScrim" aria-label="Close Magia"></button>
+  <aside class="sheetPanel timelineMagiaPanel magiaChatPanel" role="dialog" aria-modal="true" aria-labelledby="timelineMagiaTitle">
+    <div class="sheetHead"><div><h2 id="timelineMagiaTitle">Magia</h2><p>Let’s shape your edit.</p></div><div class="magiaChatHeadActions"><details class="magiaChatMenu"><summary aria-label="Magia options" title="Magia options">⋯</summary><div><button id="magiaChatNew" type="button">New chat</button><button id="magiaChatConnect" type="button">Model &amp; agent settings</button></div></details><button id="timelineMagiaClose" class="sheetClose" aria-label="Close Magia">×</button></div></div>
+    <div class="magiaChatContext"><label for="magiaChatScope">Working on</label><select id="magiaChatScope" class="txt"><option value="selected">Selected clip</option><option value="timeline">Whole edit</option></select></div>
+    <div id="magiaChatBody" class="magiaChatBody" role="log" aria-live="polite" aria-label="Conversation with Magia"></div>
+    <div class="magiaChatFooter">
+      <form id="magiaChatForm" class="magiaChatComposer"><label class="srOnly" for="magiaChatInput">Ask Magia about your edit</label><textarea id="magiaChatInput" rows="2" placeholder="Ask anything about your edit…" maxlength="4000"></textarea><button id="magiaChatSend" type="submit" aria-label="Send message" title="Send message">↑</button></form>
+      <section id="magiaChatApplied" class="magiaChatApplied" aria-label="Applied Magia edits"></section>
     </div>
-    <div class="sheetFoot timelineMagiaFoot"><button id="timelineMagiaCancel" class="btn ghost">Cancel</button><button id="timelineMagiaCleanup" class="btn ghost">Clean up timeline</button><button id="timelineMagiaApply" class="btn primary">Apply effects</button></div>
   </aside>
 </div>
 

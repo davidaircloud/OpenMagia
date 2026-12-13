@@ -13,7 +13,10 @@ class NleProbeTests(unittest.TestCase):
         with mock.patch.object(nle.shutil, "which", return_value=None), \
              mock.patch.object(nle, "run", return_value=result) as run:
             info = nle.probe("clip.mp4")
-        self.assertEqual(info, {"duration": 5.25, "w": 896, "h": 512, "hasAudio": True})
+        self.assertEqual({k:info[k] for k in ("duration","w","h","hasAudio")}, {"duration": 5.25, "w": 896, "h": 512, "hasAudio": True})
+        self.assertEqual(info["pix_fmt"],"yuv420p")
+        self.assertIsNone(info["color_transfer"])
+        self.assertNotIn("null",run.call_args.args[0])
         self.assertEqual(run.call_args.args[0][0], "ffmpeg")
 
 

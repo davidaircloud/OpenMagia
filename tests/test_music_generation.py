@@ -194,6 +194,10 @@ class RequestCompiler(unittest.TestCase):
 
 
 class ParamsAndScene(unittest.TestCase):
+    def setUp(self):
+        patcher=mock.patch.dict(server._saved_model_sources,{'music_model':'yue2'})
+        patcher.start();self.addCleanup(patcher.stop)
+
     def test_worker_passes_adapter_to_checked_yue_entrypoint(self):
         with tempfile.TemporaryDirectory() as td:
             args = SimpleNamespace(device="cpu", command="python checked.py", yue_cli="",
@@ -329,6 +333,10 @@ class ParamsAndScene(unittest.TestCase):
 
 
 class Registry(unittest.TestCase):
+    def setUp(self):
+        patcher=mock.patch.dict(server._saved_model_sources,{'music_model':'yue2'})
+        patcher.start();self.addCleanup(patcher.stop)
+
     def test_music_backend_declares_its_medium(self):
         backend = next(item for item in server.MODEL_BACKENDS if item["id"] == "yue2")
         self.assertEqual(backend["media"], "music")
@@ -382,7 +390,9 @@ class Registry(unittest.TestCase):
         self.assertNotIn('class="musicCompileHead"', script)
         self.assertNotIn('Section tags such as <code>[Verse]</code>', html)
         self.assertNotIn('timelineMagiaRemix', html + script)
-        self.assertIn('id="timelineMagiaCleanup"', html)
+        self.assertIn('id="magiaChatForm"', html)
+        self.assertIn('id="magiaChatApplied"', html)
+        self.assertNotIn('id="timelineMagiaCleanup"', html)
         self.assertIn('id="zoomSlider" class="zoomSlider" min="5"', html)
         self.assertIn("isAudio?['clip','animate','effects']", script)
         self.assertIn('appendAudioFadeRail(el,c)', script)

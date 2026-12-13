@@ -29,7 +29,7 @@ transitions.children[2].events.click();
 assert.equal(JSON.stringify(writes[1]), JSON.stringify({transition: {items: []}}));
 console.log('Effect selection and inspector control checks passed.');
 // Clips sharing media must be independently seekable during compositing.
-const mediaContext = vm.createContext({state:{tracks:[{clips:[{id:'a',mediaId:'shared'},{id:'b',mediaId:'shared'}]}]},videoEls:{},pool:{appendChild(){}},mediaUrl:()=>'/fixture.mp4',playing:false,drawNow(){},document:{createElement:()=>({dataset:{},events:{},addEventListener(name,fn){this.events[name]=fn;}})}});
+const mediaContext = vm.createContext({colorPreviews:new Map(),findClip:()=>null,state:{tracks:[{clips:[{id:'a',mediaId:'shared'},{id:'b',mediaId:'shared'}]}]},videoEls:{},pool:{appendChild(){}},mediaUrl:()=>'/fixture.mp4',playing:false,drawNow(){},document:{createElement:()=>({dataset:{},events:{},addEventListener(name,fn){this.events[name]=fn;}})}});
 vm.runInContext(source.slice(source.indexOf('function getVideoEl('),source.indexOf('function getAudioEl(')),mediaContext);
 const media={id:'shared',kind:'video'};
 assert.notEqual(mediaContext.getVideoEl(media,'a'),mediaContext.getVideoEl(media,'b'));
@@ -38,7 +38,7 @@ assert.equal(mediaContext.getVideoEl(media,'b'),mediaContext.getVideoEl(media,'b
 assert.equal(typeof mediaContext.getVideoEl(media).events.seeked,'function');
 console.log('Repeated-media decoder isolation checks passed.');
 // Overlapping audio clips reusing one media source need distinct decoders.
-const audioContext = vm.createContext({state:{tracks:[{clips:[{id:'a',mediaId:'shared'},{id:'b',mediaId:'shared'}]}]},audioEls:{},audioGains:{},pool:{appendChild(){}},mediaUrl:()=>'/fixture.wav',window:{},document:{createElement:()=>({dataset:{}})}});
+const audioContext = vm.createContext({colorPreviews:new Map(),findClip:()=>null,state:{tracks:[{clips:[{id:'a',mediaId:'shared'},{id:'b',mediaId:'shared'}]}]},audioEls:{},audioGains:{},pool:{appendChild(){}},mediaUrl:()=>'/fixture.wav',window:{},document:{createElement:()=>({dataset:{}})}});
 vm.runInContext(source.slice(source.indexOf('function getAudioEl('),source.indexOf('function setAudioGain(')),audioContext);
 const firstAudio=audioContext.getAudioEl(media,'a'),secondAudio=audioContext.getAudioEl(media,'b');
 assert.notEqual(firstAudio,secondAudio);
@@ -46,6 +46,7 @@ assert.equal(audioContext.getAudioEl(media),firstAudio);
 assert.notEqual(firstAudio.dataset.audioKey,secondAudio.dataset.audioKey);
 // Video clip fades must scale the volume, including boosted clips.
 const mixContext=vm.createContext({state:{tracks:[{kind:'video',clips:[{id:'v',mediaId:'m',start:0,in:0,out:4,volume:.5,audioFade:{in:1}}]}]},globalMute:false,clamp:(v,a,b)=>Math.max(a,Math.min(b,v)),mediaById:()=>({kind:'video',hasAudio:true})});
+vm.runInContext(source.slice(source.indexOf('function speedSegments('),source.indexOf('function speedField(')),mixContext);
 vm.runInContext(source.slice(source.indexOf('function audioSources('),source.indexOf('function updateAudio(')),mixContext);
 assert.equal(mixContext.audioSources(.5)[0].gain,.25);
 // Loop carries frame overshoot and seeks every active audio clip after wrapping.
@@ -59,6 +60,7 @@ vm.runInContext('loop=false;playTime=3.9;lastNow=4000',transport);transport.tick
 console.log('Audio isolation, fade gain and loop-boundary checks passed.');
 // Independent transform lanes compound without changing their sibling keyframes.
 const motionContext=vm.createContext({clamp:(v,a,b)=>Math.max(a,Math.min(b,v))});
+vm.runInContext(source.slice(source.indexOf('function speedSegments('),source.indexOf('function speedField(')),motionContext);
 vm.runInContext(source.slice(source.indexOf('function motionState('),source.indexOf('function transitionItems(')),motionContext);
 const points=(a,b)=>({points:[{id:'a',at:0,zoom:a,x:.5,y:.5},{id:'b',at:1,zoom:b,x:.5,y:.5}]});
 const layered={id:'stack',start:0,in:0,out:4,zoom:1.2,keyframes:points(1,1.5),transformLayers:[{id:'extra',keyframes:points(1,2)}]};
