@@ -40,7 +40,12 @@ def handle(app,action,body):
     cues=captions.timeline(project)
     if action=='captions':return {'tracks':project.get('captionTracks',[]),'cues':cues,'revision':editor_service.revision(project),'defaults':captions.DEFAULT_STYLE,'renderer':'macOS CoreText' if __import__('sys').platform=='darwin' else 'unavailable'}
     if action=='caption-frame':
-        time=float(body.get('time',0));active=captions.frame_items(project,[cue for cue in cues if not body.get('cue_id') or cue['id']==body['cue_id']],time)
+        time=float(body.get('time',0))
+        # A free caption's picture does not depend on when it shows, so render it
+        # even while the timeline is being dragged ahead of the saved timing.
+        for cue in cues:
+            if cue['id']==body.get('cue_id') and not cue.get('owner_clip_id'):time=cue['start']
+        active=captions.frame_items(project,[cue for cue in cues if not body.get('cue_id') or cue['id']==body['cue_id']],time)
         if len(active)>32:raise ValueError('Too many simultaneous captions')
         result=local_fonts.plate(app.proj_dir(project['slug']),project['canvas'],active)
         return {k:v for k,v in result.items() if k!='path'}

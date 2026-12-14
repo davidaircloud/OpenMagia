@@ -227,6 +227,14 @@ def edit(project,body):
                 else:
                     cue.update(copy.deepcopy(fields))
                     if 'start' in fields or 'end' in fields:cue.pop('binding',None)
+        destination=body.get('track_id')
+        if action=='update' and destination:
+            target=next((t for t in candidate['captionTracks'] if t['id']==destination),None)
+            if target is None:raise ValueError('That caption lane no longer exists')
+            for track in candidate['captionTracks']:
+                if track is target:continue
+                moving=[cue for cue in track['cues'] if cue['id'] in ids and not cue.get('binding')]
+                track['cues']=[cue for cue in track['cues'] if cue not in moving];target['cues'].extend(moving)
         candidate['captionTracks']=[t for t in candidate['captionTracks'] if t['cues']]
     else:raise ValueError('Unknown caption action')
     return validate(candidate)

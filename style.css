@@ -1187,6 +1187,11 @@ footer.maximized{left:82px}
 
 .productionReviewDialog{position:relative;max-width:640px;width:calc(100vw - 64px);padding:32px;border:1px solid var(--line,#555);border-radius:20px;background:var(--panel,#18181b);color:var(--text,#eee)}.productionReviewDialog p{line-height:1.65;margin:20px 0}.productionReviewDialog select{display:block;width:100%;margin-top:10px}.productionReviewDialog::backdrop{background:#0009}
 .captionCue.linked{border-inline-start:3px solid #c7a4ff}
+.captionCue:not(.linked){cursor:grab;touch-action:none}
+.captionCue.dragging{cursor:grabbing;pointer-events:none;z-index:2}
+.captionTrim{position:absolute;top:0;bottom:0;width:8px;max-width:30%;cursor:ew-resize}
+.captionTrim.l{left:0}.captionTrim.r{right:0}
+.captionCue:not(.linked):hover .captionTrim,.captionCue.sel .captionTrim{background:rgba(199,164,255,.45)}
 .captionOwnerHighlight{outline:2px solid #c7a4ff;outline-offset:-2px}
 .productionReviewDialog label:has(input[type=checkbox]){display:block;margin-block:16px}
 .productionBoardHead{align-items:center;margin-bottom:20px}

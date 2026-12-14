@@ -5090,7 +5090,8 @@ function bindEvents() {
     else if (e.key === 's' || e.key === 'S') { splitAtPlayhead(); }
     else if (e.key === '+' || e.key === '=') { zoomTimeline(1); }
     else if (e.key === '-' || e.key === '_') { zoomTimeline(-1); }
-    else if (e.key === 'Delete' || e.key === 'Backspace') { if (sel && sel.type === 'clip') { const c = findClip(sel.id); if (c) deleteClip(c); } }
+    else if (e.key === 'Delete' || e.key === 'Backspace') { if (sel && sel.type === 'clip') { const c = findClip(sel.id); if (c) deleteClip(c); }
+      else if (sel && sel.type === 'caption') { const cue=captionCueById(sel.id); if (cue && !cue.binding) { e.preventDefault(); captionEdit({action:'delete',scope:{cue_ids:[cue.id]}}).then(()=>select(null)).catch(error=>toast(error.message,'err')); } } }
   });
 }
 
@@ -5247,7 +5248,10 @@ const captionView={project:null,key:'',cues:[],tracks:[],defaults:{},pending:fal
 const captionFrames=new Map();let captionFonts=null;
 function ensureCaptionManifest(){
  if(!state)return;const key=JSON.stringify([state.slug,state.captionTracks,state.captionStyle,state.tracks.map(t=>[t.id,t.muted,t.clips.map(c=>[c.id,c.captionSourceId,c.start,c.in,c.out,c.speed,c.muted])]),state.media.map(m=>[m.id,m.transcript?.user_edited_at,m.transcript?.job_id,m.transcript?.words])]);
- if(captionView.key===key)return;captionView.key=key;captionView.project=state.slug;captionView.cues=[];captionView.tracks=[];
+ if(captionView.key===key)return;captionView.key=key;
+ // Keep the current lanes on screen while the same project reloads them.
+ if(captionView.project!==state.slug||!state.captionTracks?.length){captionView.cues=[];captionView.tracks=[];}
+ captionView.project=state.slug;
  if(!state.captionTracks?.length)return;
  const project=state.slug;editorTool('captions',{project}).then(data=>{if(project!==state.slug||captionView.key!==key)return;captionView.cues=data.cues;captionView.tracks=data.tracks;captionView.defaults=data.defaults;timelineRenderKey='';renderTimeline();renderInspector();drawNow();}).catch(e=>toast(e.message,'warn'));
 }
@@ -5258,11 +5262,54 @@ function highlightCaptionOwner(id,on){
   if(clip.dataset.clip===id)clip.classList.toggle('captionOwnerHighlight',on);
  }
 }
+/* Detached and hand-added captions own their timing, so they move and resize freely. */
+let captionSaving=Promise.resolve();
+function onCaptionDown(e,cue,button,mode){
+ if(e.button!==0)return;
+ e.preventDefault();e.stopPropagation();
+ // A reload with unchanged timing keeps the lane but replaces the cue objects.
+ cue=captionView.cues.find(item=>item.id===cue.id)||cue;
+ if($('#inspector').contains(document.activeElement))document.activeElement.blur();
+ select({type:'caption',id:cue.id});
+ beginTimelineEdit();
+ const startX=e.clientX,startY=e.clientY,start=cue.start,end=cue.end,originalTrack=cue.track_id;let moved=false;
+ const frames=timelinePointerFrames(ev=>{
+  if(!moved&&Math.abs(ev.clientX-startX)<3&&Math.abs(ev.clientY-startY)<3)return;
+  moved=true;button.classList.add('dragging');
+  const delta=(ev.clientX-startX)/pxPerSec;
+  if(mode==='l')cue.start=clamp(start+delta,0,end-.1);
+  else if(mode==='r')cue.end=clamp(end+delta,start+.1,86400);
+  else{
+   cue.start=clamp(start+delta,0,86400-(end-start));cue.end=cue.start+(end-start);
+   const lane=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('.captionLane');
+   if(lane){cue.track_id=lane.dataset.captionTrack;if(button.parentElement!==lane)lane.appendChild(button);button.style.top='7px';}
+  }
+  button.style.left=(cue.start*pxPerSec)+'px';button.style.width=Math.max(16,(cue.end-cue.start)*pxPerSec)+'px';
+  drawNow();
+ });
+ const move=frames.move;
+ const up=ev=>{
+  move(ev);frames.flush();
+  window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',up);
+  button.classList.remove('dragging');
+  if(!moved){endTimelineEdit();renderTimeline();return;}
+  const fields={start:+cue.start.toFixed(3),end:+cue.end.toFixed(3)},track_id=cue.track_id!==originalTrack?cue.track_id:undefined,project=state.slug;
+  // One save at a time so quick successive drags apply in order.
+  captionSaving=captionSaving.then(()=>editorTool('caption-edit',{project,action:'update',scope:{cue_ids:[cue.id]},fields,track_id}))
+   .catch(error=>toast(error.message,'err'))
+   .then(async()=>{endTimelineEdit();await refresh(true);captionView.key='';ensureCaptionManifest();renderInspector();})
+   .catch(error=>toast(error.message,'err'));
+ };
+ window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);window.addEventListener('pointercancel',up);
+}
 function renderCaptionLanes(rows){
  for(const track of captionView.tracks){const cues=captionView.cues.filter(c=>c.track_id===track.id);if(!cues.length)continue;
   const row=div('tlrow captionRow'),head=div('tlhead'),name=div('nm');name.textContent=track.name||'Captions';head.appendChild(name);row.appendChild(head);
-  const lane=div('tlane captionLane');for(const cue of cues){const button=document.createElement('button');button.type='button';button.className='captionCue'+(sel?.type==='caption'&&sel.id===cue.id?' sel':'');button.dataset.caption=cue.id;if(cue.owner_clip_id)button.dataset.ownerClip=cue.owner_clip_id;
+  const lane=div('tlane captionLane');lane.dataset.captionTrack=track.id;
+  // Cues that overlap in time stack within their lane so each stays reachable.
+  const levelEnds=[];for(const cue of cues){const button=document.createElement('button');button.type='button';button.className='captionCue'+(sel?.type==='caption'&&sel.id===cue.id?' sel':'');button.dataset.caption=cue.id;if(cue.owner_clip_id)button.dataset.ownerClip=cue.owner_clip_id;
   button.textContent=cue.text;
+  let level=levelEnds.findIndex(end=>end<=cue.start+.000001);if(level<0)level=levelEnds.length;levelEnds[level]=cue.end;button.style.top=(7+level*40)+'px';
   const owner=cue.owner_clip_id&&findClip(cue.owner_clip_id);
   if(owner){
    button.classList.add('linked');
@@ -5271,7 +5318,11 @@ function renderCaptionLanes(rows){
    button.setAttribute('aria-label',button.title);
    button.addEventListener('pointerenter',()=>highlightCaptionOwner(owner.id,true));
    button.addEventListener('pointerleave',()=>highlightCaptionOwner(owner.id,false));
-  }else button.title=cue.text;button.style.left=(cue.start*pxPerSec)+'px';button.style.width=Math.max(16,(cue.end-cue.start)*pxPerSec)+'px';button.addEventListener('click',e=>{e.stopPropagation();select({type:'caption',id:cue.id});if(owner)highlightCaptionOwner(owner.id,true);});lane.appendChild(button);}lane.addEventListener('pointerdown',e=>{if(e.target===lane)seekFromTimelinePointer(e,lane);});row.appendChild(lane);rows.appendChild(row);
+  }else{
+   button.title=cue.text+' · Drag to move, drag either edge to resize';
+   for(const edge of ['l','r']){const handle=document.createElement('span');handle.className='captionTrim '+edge;handle.setAttribute('aria-hidden','true');button.appendChild(handle);}
+   button.addEventListener('pointerdown',e=>onCaptionDown(e,cue,button,e.target.classList.contains('captionTrim')?(e.target.classList.contains('l')?'l':'r'):'move'));
+  }button.style.left=(cue.start*pxPerSec)+'px';button.style.width=Math.max(16,(cue.end-cue.start)*pxPerSec)+'px';button.addEventListener('click',e=>{e.stopPropagation();select({type:'caption',id:cue.id});if(owner)highlightCaptionOwner(owner.id,true);});lane.appendChild(button);}row.style.minHeight=(52+Math.max(0,levelEnds.length-1)*40)+'px';lane.addEventListener('pointerdown',e=>{if(e.target===lane)seekFromTimelinePointer(e,lane);});row.appendChild(lane);rows.appendChild(row);
  }
 }
 function captionSuggestions(host,c){

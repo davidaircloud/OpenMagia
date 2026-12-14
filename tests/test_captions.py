@@ -33,6 +33,17 @@ class CaptionData(unittest.TestCase):
         self.assertEqual(result['captionTracks'][-1]['cues'][0]['text'],'Second title')
         self.assertEqual(result['captionTracks'][0],original['captionTracks'][0])
 
+    def test_detached_caption_retimes_and_changes_lane_freely(self):
+        original=captions.edit(self.create(),{'action':'add','text':'Title','start':0,'end':1})
+        cue=original['captionTracks'][0]['cues'][0];lane=original['captionTracks'][1]['id']
+        result=captions.edit(original,{'action':'detach','scope':{'cue_ids':[cue['id']]}})
+        result=captions.edit(result,{'action':'update','scope':{'cue_ids':[cue['id']]},'fields':{'start':.5,'end':30},'track_id':lane})
+        self.assertEqual([t['id'] for t in result['captionTracks']],[lane])
+        moved=next(c for c in captions.timeline(result) if c['id']==cue['id'])
+        self.assertEqual((moved['start'],moved['end'],moved['track_id']),(.5,30,lane))
+        self.assertNotIn('binding',moved)
+        with self.assertRaises(ValueError):captions.edit(result,{'action':'update','scope':{'cue_ids':[cue['id']]},'fields':{},'track_id':'missing'})
+
     def test_append_text_layer_preserves_existing_text_style_and_binding(self):
         original=self.create();cue=original['captionTracks'][0]['cues'][0];cue['style']={'glow':12}
         saved=copy.deepcopy(cue)
