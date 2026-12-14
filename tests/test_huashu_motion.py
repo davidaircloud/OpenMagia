@@ -275,6 +275,9 @@ class QuickFilmTests(unittest.TestCase):
         calls = []
         def fake_run(args, cwd, timeout=120, on_process=None):
             calls.append(list(args))
+            if args[0] == "new":
+                Path(args[1]).mkdir(parents=True)
+                (Path(args[1]) / "index.html").write_text('<!doctype html>\n<html lang="en"><body></body></html>')
             if args[0] == "render":
                 out = Path(args[1]) / "out"
                 out.mkdir(parents=True)
@@ -287,6 +290,7 @@ class QuickFilmTests(unittest.TestCase):
             work = Path(folder) / "motion" / "abc"
             film = huashu_motion.make_film(work, "kinetic-type", {"titleWord": "Meet Nova", "bad key": "x", "item1": ""})
             self.assertEqual(film.name, "film-v1.mp4")
+            self.assertIn('<html data-om-signature="off" lang="en">', (work / "index.html").read_text())
         self.assertEqual([c[0] for c in calls], ["new", "set", "render"])
         self.assertEqual(calls[0][-2:], ["--template", "kinetic-type"])
         self.assertEqual(calls[1][1:3], ["titleWord=Meet Nova", "item1="])
@@ -355,6 +359,7 @@ class MotionGenerateRouteTests(unittest.TestCase):
         app = (root / "app.js").read_text()
         self.assertIn("id:'huashu-motion',name:'Huashu Motion',type:'Video'", app)
         self.assertIn("Make motion film", app)
+        self.assertIn("option.textContent='Motion film'", app)
         for h3_only in ("#promptSkillBtn", "#guideBtn", ".composerContext", "#sharedStyleDetails"):
             self.assertIn(h3_only, app[app.index("function applyMotionMode"):app.index("async function generateMotion")])
         self.assertIn('id="motionOptions"', (root / "index.html").read_text())

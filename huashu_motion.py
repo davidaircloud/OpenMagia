@@ -574,7 +574,35 @@ def plain_fill(template, prompt):
             for index, field in enumerate(template["fields"])}
 
 
-def make_film(work, template_id, values, report=None, on_process=None):
+def signature_off(work):
+    """Huashu Motion's own switch for its end-of-film "Made with huashu-motion" mark.
+
+    MIT allows removing it; credit stays in Settings → Licenses and NOTICE.md.
+    """
+    page = Path(work) / "index.html"
+    html = page.read_text(encoding="utf-8")
+    if 'data-om-signature=' not in html:
+        html, count = re.subn(r"<html\b", '<html data-om-signature="off"', html, count=1, flags=re.IGNORECASE)
+        if not count:
+            raise RuntimeError("Huashu Motion's page has no <html> tag to switch the signature off.")
+        page.write_text(html, encoding="utf-8")
+
+
+END_CREDIT = "<span>made with <b>huashu-motion</b></span>"
+
+
+def end_card_without_credit(work, values):
+    """The "Title and number" template closes on a "made with huashu-motion" card; show the title there."""
+    page = Path(work) / "index.html"
+    html = page.read_text(encoding="utf-8")
+    if END_CREDIT in html:
+        import html as markup
+        title = markup.escape(str(values.get("title") or ""))
+        page.write_text(html.replace(END_CREDIT, f"<span><b>{title}</b></span>" if title else "<span></span>"),
+                        encoding="utf-8")
+
+
+def make_film(work, template_id, values, report=None, on_process=None, signature=False):
     """om new + om set + om render. Returns the rendered mp4."""
     if template_id not in QUICK_TEMPLATES:
         raise ValueError("Choose one of the Huashu Motion templates.")
@@ -587,6 +615,9 @@ def make_film(work, template_id, values, report=None, on_process=None):
     report = report or (lambda *_: None)
     report("starting the film", 0)
     _run(["new", str(work), "--template", template_id], work.parent)
+    if not signature:
+        signature_off(work)
+        end_card_without_credit(work, values)
     pairs = [f"{key}={value}" for key, value in values.items()
              if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", str(key))]
     if pairs:

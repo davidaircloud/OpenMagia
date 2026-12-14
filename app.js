@@ -2968,9 +2968,17 @@ async function selectImageBackend(modelId){
 
 /* Huashu Motion in Generate → Video (phase 2 Quick path). The choice is kept in
    this browser; picking an H3 model in the same list switches back. */
-var videoEngineChoice=localStorage.getItem('openmagia.videoEngine')||'',motionTemplates=[],motionDrafts={},motionLoading=null;
-function setVideoEngine(id){videoEngineChoice=id;if(id)localStorage.setItem('openmagia.videoEngine',id);else localStorage.removeItem('openmagia.videoEngine');}
-function motionSelected(){return videoEngineChoice==='huashu-motion'&&!!engine?.huashu_motion?.ready;}
+/* Huashu Motion is a Type of its own ("Motion film"), listed once it is
+   installed, and also a row in the video Models list; both select the same mode. */
+var motionTemplates=[],motionDrafts={},motionLoading=null;
+function syncMotionTypeOption(){
+  const select=$('#genType');if(!select)return;
+  const ready=!!engine?.huashu_motion?.ready;let option=select.querySelector('option[value="motion"]');
+  if(ready&&!option){option=document.createElement('option');option.value='motion';option.textContent='Motion film';select.querySelector('option[value="video"]').after(option);}
+  if(!ready&&option){if(select.value==='motion')select.value='video';option.remove();}
+}
+function setVideoEngine(id){const select=$('#genType');if(!select)return;syncMotionTypeOption();if(id==='huashu-motion'&&select.querySelector('option[value="motion"]'))select.value='motion';else if(!id&&select.value==='motion')select.value='video';}
+function motionSelected(){return $('#genType')?.value==='motion'&&!!engine?.huashu_motion?.ready;}
 function currentMotionTemplate(){return motionTemplates.find(item=>item.id===$('#motionTemplate')?.value)||motionTemplates[0]||null;}
 async function loadMotionTemplates(){
   if(motionTemplates.length)return motionTemplates;
@@ -3039,10 +3047,11 @@ function applyGenerationType() {
   syncMusicModelCard();
   const select=$('#genType'),controls=$('#videoGenerationControls'),notice=$('#generationTypeNotice'),button=$('#genBtn');
   if(!select||!controls||!notice||!button)return;
+  syncMotionTypeOption();
   const type=select.value||'video';
   button.closest('.generateFooter').hidden=type==='storyboard';
   if(!select.value)select.value='video';
-  const isVideo=type==='video',isImage=type==='image',isStoryboard=type==='storyboard',isMusic=type==='music';
+  const isVideo=type==='video'||type==='motion',isImage=type==='image',isStoryboard=type==='storyboard',isMusic=type==='music';
   notice.classList.toggle('storyboardLauncher',isStoryboard);
   const dedicatedImage=isImage&&currentImageModel()!=='h3';
   const h3Image=isImage&&currentImageModel()==='h3-image';
@@ -3219,7 +3228,7 @@ function renameScene(s) {
 
 async function generate() {
   if ($('#genType') && $('#genType').value === 'music') return generateMusic();
-  if ($('#genType') && $('#genType').value === 'video' && motionSelected()) return generateMotion();
+  if (motionSelected()) return generateMotion();
   if (generationSubmitting) return;
   const generationType=$('#genType').value==='image'?'image':'video';
   const prompt = $('#genPrompt').value.trim();
