@@ -4763,7 +4763,6 @@ function kickAutoplay(root){
   });
 }
 function skillPreviewMarkup(skill,variant='card'){
-  if(skill.kind==='engine')return variant==='detail'?'<div class="skillStylePreview customSkillArt">'+esc(skill.icon||'◐')+'</div>':esc(skill.icon||'◐');
   if(skill.custom)return variant==='detail'?'<div class="skillStylePreview customSkillArt">✦</div>':'✦';
   if(skill.type==='music')return variant==='detail'?'<div class="skillStylePreview musicSkillArt"><span>'+esc(skill.icon||'♫')+'</span><small>Music direction for YuE 2</small></div>':'<span class="musicSkillGlyph">'+esc(skill.icon||'♫')+'</span>';
   const id=esc(skill.id);
@@ -4808,7 +4807,7 @@ function renderSkillsCenter() {
     return;
   }
   for (const s of skills) {
-    const card = document.createElement('button'); card.className = 'hubCard'; card.innerHTML = '<div class="skillArt'+(s.custom||s.kind==='engine'?' customSkillArt':'')+'">'+skillPreviewMarkup(s,'card')+'</div><div class="hubMeta"><h3></h3><p></p><span class="hubBadge"></span></div>';
+    const card = document.createElement('button'); card.className = 'hubCard'; card.innerHTML = '<div class="skillArt'+(s.custom?' customSkillArt':'')+'">'+skillPreviewMarkup(s,'card')+'</div><div class="hubMeta"><h3></h3><p></p><span class="hubBadge"></span></div>';
     bindSkillPreviewFallback(card); card.querySelector('h3').textContent = s.name; card.querySelector('p').textContent = s.description; card.querySelector('.hubBadge').textContent = s.kind==='engine'?(s.installed?'Installed':'Install in Settings'):s.projectStyle?'Custom · project style':(s.custom ? 'Your prompt skill' : (s.source_label||'OpenMagia workflow'));
     card.addEventListener('click', () => s.kind==='engine'?openEngineSkillDetail(s):openSkillDetail(s)); grid.appendChild(card);
   }
@@ -4840,13 +4839,22 @@ async function openSkillDetail(s, origin='skills-menu') {
   });
   const del=body.querySelector('#deleteProjectStyle');if(del)del.addEventListener('click',async()=>{if(!confirm('Delete this project style? New generations will stop using it if it is active.'))return;await api('/api/project/styles/'+encodeURIComponent(s.id),{method:'DELETE'});state.project_style_skills=(state.project_style_skills||[]).filter(x=>x.id!==s.id);if((state.style_profile||{}).skill_id===s.id){state.style_profile={name:'No project style',prompt:'',skill_id:null,source:'custom'};state.base_prompt='';}closeSkillDetail();renderSkillsCenter();toast('Project style deleted','ok');});
 }
+const HUASHU_MOTION_CREDITS='<h3>License and credits</h3>'+
+  '<p class="skillDetailDescription">Huashu Motion is made by Huashu (花叔). Its code and docs are MIT licensed, © 2026 Huashu. The preview clips above come from its README and were made with it.</p>'+
+  '<p class="skillDetailDescription">Bundled parts keep their own licenses. GSAP 3.14.2 uses the GSAP Standard License from Webflow, three.js is MIT, and the fonts are SIL Open Font License 1.1. The default music library is AI-made by the author, free for any use, with no warranty. Instrument samples and voice models download from their own sources when first used.</p>'+
+  '<p class="skillDetailDescription">The “bean Huashu” cartoon character is the author’s likeness. It is not MIT and is licensed only to demonstrate Huashu Motion, so OpenMagia does not use it.</p>'+
+  '<p class="skillDetailDescription">Films of 4 seconds or longer end with a small “Made with huashu-motion” signature, which can be turned off.</p>'+
+  '<h3>Limits</h3>'+
+  '<p class="skillDetailDescription">It cannot hear: the last listen to the music is yours. It does not generate people or live footage, since everything is drawn in code. Results depend on the AI model that writes the film.</p>'+
+  '<div class="skillCredits"><a class="btn ghost" href="https://github.com/alchaincyf/huashu-motion" target="_blank" rel="noopener">Huashu Motion on GitHub ↗</a><a class="btn ghost" href="https://github.com/alchaincyf/huashu-motion/blob/main/THIRD_PARTY.md" target="_blank" rel="noopener">Third-party licenses ↗</a></div>';
 async function openEngineSkillDetail(s){
   const request=++skillDetailRequest,body=$('#skillDetailBody'),sheet=$('#skillDetail');
   $('#skillDetailTitle').textContent=s.name;
-  $('#skillDetailSubtitle').textContent=s.installed?'Huashu Motion · MIT':'Not installed';
+  $('#skillDetailSubtitle').textContent='Huashu Motion · MIT'+(s.installed?'':' · not installed');
   const foot='<div class="skillSheetFoot"><button class="btn primary" id="engineSkillManage">'+(s.installed?'Manage in Settings':'Install in Settings')+'</button></div>';
-  body.innerHTML='<div class="skillDetailScroll">'+skillPreviewMarkup(s,'detail')+'<p class="skillDetailDescription"></p>'+(s.installed?'<h3>Complete skill specification</h3><pre class="skillSpec">Loading…</pre>':'')+'</div>'+foot;
+  body.innerHTML='<div class="skillDetailScroll">'+skillPreviewMarkup(s,'detail')+'<p class="skillDetailDescription"></p>'+HUASHU_MOTION_CREDITS+(s.installed?'<h3>Complete skill specification</h3><pre class="skillSpec">Loading…</pre>':'')+'</div>'+foot;
   body.querySelector('.skillDetailDescription').textContent=s.description;
+  bindSkillPreviewFallback(body);kickAutoplay(body);
   body.querySelector('#engineSkillManage').addEventListener('click',openModelsSkillsTab);
   revealSideSheet(sheet,$('.skillSheetPanel',sheet));
   if(!s.installed)return;
