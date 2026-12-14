@@ -2970,7 +2970,7 @@ async function selectImageBackend(modelId){
    this browser; picking an H3 model in the same list switches back. */
 /* Huashu Motion is a Type of its own ("Motion film"), listed once it is
    installed, and also a row in the video Models list; both select the same mode. */
-var motionTemplates=[],motionDrafts={},motionLoading=null;
+var motionTemplates=[],motionDrafts={},motionLoading=null,motionOff=new Set(),motionUndo=null;
 function syncMotionTypeOption(){
   const select=$('#genType');if(!select)return;
   const ready=!!engine?.huashu_motion?.ready;let option=select.querySelector('option[value="motion"]');
@@ -2995,13 +2995,43 @@ function renderMotionOptions(){
   $('#motionTemplateInfo').dataset.tooltip=template?template.summary:'';
   $('#motionLengthField').hidden=!template||template.duration==null;
   if(template&&template.duration!=null&&!$('#motionLength').dataset.edited)$('#motionLength').value=Math.round(template.duration);
-  $('#motionFields').innerHTML=(template?template.fields:[]).map(field=>'<div class="field"><label for="motion-'+esc(field.id)+'">'+esc(field.label)+'</label><input class="txt" id="motion-'+esc(field.id)+'" data-motion-field="'+esc(template.id+':'+field.id)+'" placeholder="Written from your prompt" value="'+esc(motionDrafts[template.id+':'+field.id]||'')+'"></div>').join('');
+  // Fields come grouped as the film shows them (a page, a point). Optional groups can be
+  // left out; empty fields are written from the prompt when the film is made.
+  const groups=[];for(const field of template?template.fields:[]){let group=groups.find(g=>g.name===field.group);if(!group){group={name:field.group,optional:!!field.optional,fields:[]};groups.push(group);}group.fields.push(field);}
+  const key=name=>template.id+':'+name;let html='';const removed=[];
+  for(const group of groups){
+   if(group.optional&&motionOff.has(key(group.name))){removed.push(group);continue;}
+   html+='<div class="motionWordGroupHead"><span>'+esc(group.name)+'</span>'+(group.optional?'<button class="inlineRefine" type="button" data-motion-remove="'+esc(group.name)+'">Remove</button>':'')+'</div>';
+   html+=group.fields.map(field=>'<div class="field"><label for="motion-'+esc(field.id)+'">'+esc(field.label)+(field.help?' <span class="info" tabindex="0" role="img" aria-label="About '+esc(field.label)+'" data-tooltip="'+esc(field.help)+'">i</span>':'')+'</label><input class="txt" id="motion-'+esc(field.id)+'" data-motion-field="'+esc(template.id+':'+field.id)+'" placeholder="Written from your prompt" value="'+esc(motionDrafts[template.id+':'+field.id]||'')+'"></div>').join('');
+  }
+  if(removed.length)html+='<div class="motionWordGroupHead">'+removed.map(group=>'<button class="inlineRefine" type="button" data-motion-add="'+esc(group.name)+'">+ Add '+esc(group.name.toLowerCase())+'</button>').join('')+'</div>';
+  $('#motionFields').innerHTML=html;
+  const write=$('#motionWordsBtn');if(write){write.textContent=motionUndo?.template===template?.id?'Undo':'✦ Write from prompt';write.hidden=!template;}
+}
+function motionOffFields(template){return template.fields.filter(field=>field.optional&&motionOff.has(template.id+':'+field.group)).map(field=>field.id);}
+async function writeMotionWords(){
+  const template=currentMotionTemplate(),button=$('#motionWordsBtn');if(!template||!button)return;
+  saveMotionDrafts();
+  if(motionUndo?.template===template.id){Object.assign(motionDrafts,motionUndo.drafts);motionUndo=null;renderMotionOptions();return;}
+  const prompt=$('#genPrompt').value.trim();if(!prompt){toast('Describe the film in the prompt first; the words are written from it.','err');$('#genPrompt').focus();return;}
+  const off=motionOffFields(template),fields={};for(const field of template.fields){const value=(motionDrafts[template.id+':'+field.id]||'').trim();if(value&&!off.includes(field.id))fields[field.id]=value;}
+  button.disabled=true;button.textContent='Writing…';
+  try{
+   const result=await api('/api/motion/words',{method:'POST',body:{template:template.id,prompt,fields,off}});
+   const before={};for(const field of template.fields)before[template.id+':'+field.id]=motionDrafts[template.id+':'+field.id]||'';
+   for(const field of template.fields)if(!fields[field.id]&&!off.includes(field.id))motionDrafts[template.id+':'+field.id]=result.values[field.id]||'';
+   motionUndo={template:template.id,drafts:before};
+   if(!result.used_model)toast('The text model is not available, so the prompt was split into the fields. Edit them as you like.','ok',5000);
+  }catch(error){toast(error.message,'err');}
+  finally{button.disabled=false;renderMotionOptions();}
 }
 function bindMotionOptions(){
   const select=$('#motionTemplate');if(!select||select.dataset.bound)return;select.dataset.bound='1';
   select.addEventListener('change',()=>{saveMotionDrafts();localStorage.setItem('openmagia.motionTemplate',select.value);$('#motionLength').dataset.edited='';renderMotionOptions();});
   $('#motionLength').addEventListener('input',()=>{$('#motionLength').dataset.edited='1';});
-  $('#motionFields').addEventListener('input',saveMotionDrafts);
+  $('#motionFields').addEventListener('input',()=>{saveMotionDrafts();if(motionUndo){motionUndo=null;$('#motionWordsBtn').textContent='✦ Write from prompt';}});
+  $('#motionFields').addEventListener('click',event=>{const button=event.target.closest('[data-motion-remove],[data-motion-add]');const template=currentMotionTemplate();if(!button||!template)return;saveMotionDrafts();const name=template.id+':'+(button.dataset.motionRemove||button.dataset.motionAdd);if(button.dataset.motionRemove)motionOff.add(name);else motionOff.delete(name);renderMotionOptions();});
+  $('#motionWordsBtn')?.addEventListener('click',writeMotionWords);
 }
 function applyMotionMode(on){
   const generate=$('#generate');if(!generate)return;
@@ -3019,7 +3049,7 @@ async function generateMotion(){
   const template=currentMotionTemplate();
   if(!template){toast('Huashu Motion templates are still loading','err');return;}
   saveMotionDrafts();
-  const fields={};for(const field of template.fields){const value=(motionDrafts[template.id+':'+field.id]||'').trim();if(value)fields[field.id]=value;}
+  const off=motionOffFields(template),fields={};for(const field of template.fields){const value=(motionDrafts[template.id+':'+field.id]||'').trim();if(value&&!off.includes(field.id))fields[field.id]=value;}
   const prompt=$('#genPrompt').value.trim();
   if(!prompt&&!Object.keys(fields).length){toast('Describe the film or type its words first','err');return;}
   generationSubmitting=true;const button=$('#genBtn');button.disabled=true;button.setAttribute('aria-busy','true');applyGenerationType();
@@ -3033,10 +3063,10 @@ async function generateMotion(){
       if(empty)await api('/api/project',{method:'POST',body:{canvas:aspectCanvas(filmAspect)}});
       else toast('This template makes a '+filmAspect+' film; your project canvas stays '+canvasAspect(state.canvas)+'.','ok');
     }
-    const scene=await api('/api/scenes',{method:'POST',body:{video_model:'huashu-motion',prompt,motion:{template:template.id,fields,duration:$('#motionLengthField').hidden?null:+$('#motionLength').value||template.duration}}});
+    const scene=await api('/api/scenes',{method:'POST',body:{video_model:'huashu-motion',prompt,motion:{template:template.id,fields,off,duration:$('#motionLengthField').hidden?null:+$('#motionLength').value||template.duration}}});
     await api('/api/scenes/'+scene.id+'/generate',{method:'POST'});
     accepted=true;toast('Motion film queued','ok');
-    $('#genPrompt').value='';for(const field of template.fields)motionDrafts[template.id+':'+field.id]='';renderMotionOptions();
+    $('#genPrompt').value='';for(const field of template.fields)motionDrafts[template.id+':'+field.id]='';motionUndo=null;renderMotionOptions();
     await refresh();
   }catch(error){toast(error.message,'err');}
   finally{generationSubmitting=false;button.removeAttribute('aria-busy');applyGenerationType();if(accepted)button.focus({preventScroll:true});}

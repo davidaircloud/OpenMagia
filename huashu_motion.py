@@ -478,6 +478,54 @@ QUICK_TEMPLATES = {
     "kurzgesagt": "Flat science explainer",
     "blank": "Title and number",
 }
+# Everyday names for each template's word fields, read from the templates' own
+# (Chinese) descriptions. A group is what one page or point of the film shows;
+# "optional" groups can be left out, and the film then skips that page or point.
+# label, help (shown as a tooltip, with an example), group, optional group.
+FIELD_GUIDE = {
+    "kinetic-type": {
+        "titleWord": ("Big title", "The first big word or two on screen. Example: OpenMagia", "Opening", False),
+        "titleSub": ("Line under the title", "A short line under the big title. Example: your films, made locally", "Opening", False),
+        "item1": ("Main word", "The big word of this page. Example: Plan", "Page 1", False),
+        "item1Sub": ("Supporting line", "One short line under the main word. Example: sketch every scene first", "Page 1", False),
+        "item1Key": ("Word to color", "One word from the supporting line, shown in color. Example: every scene", "Page 1", False),
+        "item1Label": ("Corner tag", "A small tag in the top corner. Example: Step 01", "Page 1", False),
+        "item2": ("Main word", "The big word of this page. Example: Generate", "Page 2", True),
+        "item2Sub": ("Supporting line", "One short line under the main word. Example: every shot on your Mac", "Page 2", True),
+        "item2Key": ("Word to color", "One word from the supporting line, shown in color. Example: your Mac", "Page 2", True),
+        "item2Label": ("Corner tag", "A small tag in the top corner. Example: Step 02", "Page 2", True),
+        "item3": ("Main word", "The big word of this page. Example: Edit", "Page 3", True),
+        "item3Sub": ("Supporting line", "One short line under the main word. Example: cut it together with Magia", "Page 3", True),
+        "item3Key": ("Word to color", "One word from the supporting line, shown in color. Example: Magia", "Page 3", True),
+        "item3Label": ("Corner tag", "A small tag in the top corner. Example: Step 03", "Page 3", True),
+        "highlightWord": ("Word to highlight at the end", "Brushed like a highlighter on the last page. It must be part of that page's main word. Example: Edit", "Ending", False),
+    },
+    "whiteboard": {
+        "title": ("Title", "Written across the top of the board. Example: Why local AI keeps footage private", "Title", False),
+        "point1": ("Point", "A short sentence written on the board. Example: your clips never leave your Mac", "Point 1", False),
+        "draw1Text": ("Drawing caption", "A few words under the little drawing next to this point. Example: no upload", "Point 1", False),
+        "point2": ("Point", "A short sentence written on the board. Example: the models run on your own chip", "Point 2", True),
+        "draw2Text": ("Drawing caption", "A few words under the little drawing next to this point. Example: on device", "Point 2", True),
+        "point3": ("Point", "A short sentence written on the board. Example: nothing to share unless you export", "Point 3", True),
+        "draw3Text": ("Drawing caption", "A few words under the little drawing next to this point. Example: you decide", "Point 3", True),
+    },
+    "kurzgesagt": {
+        "title": ("Title", "Floats in at the top, letter by letter. Example: What is inside OpenMagia?", "Title", False),
+        "center": ("Center", "The name on the big planet in the middle. Example: OpenMagia", "Outer view", False),
+        "point1": ("Orbit 1", "A short label circling the center. Example: video model", "Outer view", True),
+        "point2": ("Orbit 2", "A short label circling the center. Example: music model", "Outer view", True),
+        "point3": ("Orbit 3", "A short label circling the center. Example: editor", "Outer view", True),
+        "dive": ("Zoomed-in center", "The camera dives into one part; this names the new center. Example: Magia", "Zoomed in", False),
+        "point4": ("Inner orbit 1", "A label circling the zoomed-in center. Example: suggestions", "Zoomed in", True),
+        "point5": ("Inner orbit 2", "A label circling the zoomed-in center. Example: review cards", "Zoomed in", True),
+    },
+    "blank": {
+        "kicker": ("Small heading", "Small capital letters above the title. Example: OPENMAGIA", "Title card", False),
+        "title": ("Title", "The main line. Example: Your films, made on your Mac", "Title card", False),
+        "subtitle": ("Subtitle", "A short line under the title. Example: plan, generate and edit locally", "Title card", False),
+        "statLabel": ("Words beside the number", "Shown next to the big number (the number itself is always 100). Example: % on your own Mac", "Title card", False),
+    },
+}
 _NOT_TEXT = re.compile(r"(image|screen|shot|svg|talk|palette|series|rect|colors?|curve\d*)$", re.IGNORECASE)
 _template_cache = {}
 
@@ -487,6 +535,14 @@ def humanize(var_id):
     words = re.sub(r"(?<=[a-z])(?=[A-Z0-9])|(?<=[0-9])(?=[A-Za-z])", " ", str(var_id)).lower().split()
     text = " ".join(words)
     return text[:1].upper() + text[1:]
+
+
+def field_info(template_id, var_id):
+    guide = FIELD_GUIDE.get(template_id, {}).get(var_id)
+    if not guide:
+        return {"id": var_id, "label": humanize(var_id), "help": "", "group": "Words", "optional": False}
+    label, help_text, group, optional = guide
+    return {"id": var_id, "label": label, "help": help_text, "group": group, "optional": optional}
 
 
 def text_field(variable):
@@ -540,7 +596,7 @@ def templates():
             "id": template_id, "name": name, "summary": manifest.get("summary", ""),
             "aspect": manifest.get("aspect", "16:9"), "width": found.get("width"), "height": found.get("height"),
             "duration": duration,
-            "fields": [{"id": v["id"], "label": humanize(v["id"])} for v in variables if text_field(v)],
+            "fields": [field_info(template_id, v["id"]) for v in variables if text_field(v)],
         })
     _template_cache[VERSION] = result
     return result
@@ -549,7 +605,9 @@ def templates():
 def fill_instruction(template, prompt, fixed):
     """Ask a text model for the on-screen words, as JSON keyed by field id."""
     empty = [f for f in template["fields"] if not str(fixed.get(f["id"]) or "").strip()]
-    lines = "\n".join(f'- {f["id"]}: {f["label"]}' for f in empty)
+    # Field descriptions without their examples, so the model writes about the idea, not the example.
+    lines = "\n".join(f'- {f["id"]} ({f.get("group", "")}, {f["label"]}): '
+                      + (f.get("help") or f["label"]).split(" Example:")[0] for f in empty)
     given = "\n".join(f"- {key}: {value}" for key, value in fixed.items() if str(value).strip())
     return ("Write the on-screen words for a short motion-graphics film. Return JSON only, one object whose keys are "
             "exactly the field ids below and whose values are short strings: titles at most 5 words, other lines "
@@ -565,6 +623,21 @@ def parse_fill(data, template):
         return {}
     return {key: re.sub(r"\s+", " ", str(value)).strip()[:120] for key, value in data.items()
             if key in ids and isinstance(value, (str, int, float))}
+
+
+def tidy_values(template_id, values):
+    """Keep the words the film needs consistent: a colored or highlighted word must be on screen."""
+    if template_id != "kinetic-type":
+        return values
+    values = dict(values)
+    for n in (1, 2, 3):
+        key, line = values.get(f"item{n}Key", ""), values.get(f"item{n}Sub", "")
+        if key and key.casefold() not in line.casefold():
+            values[f"item{n}Key"] = line.split()[-1] if line.split() else ""
+    last = next((values.get(f"item{n}", "") for n in (3, 2, 1) if values.get(f"item{n}", "").strip()), "")
+    if values.get("highlightWord") and values["highlightWord"].casefold() not in last.casefold():
+        values["highlightWord"] = last
+    return values
 
 
 def plain_fill(template, prompt):

@@ -93,11 +93,18 @@ user's own Chrome.
   they are never mixed into the prompt-skill catalog.
 - GSAP's free license forbids no-code visual animation builders, so films are
   edited through text, values and AI requests, never a keyframe editor.
-- Once installed it appears in Generate → Video → Models. Choosing it hides the
-  H3-only controls (prompt skills, Refine, cast, references, H3 output and
-  audio settings) and shows a template, a length and the template's words.
-  Words left empty are written from the prompt by the local text model, or
-  split from the prompt when no model is free. The film runs `om new`, `om set`
+- Once installed it appears in Generate as the "Motion film" type (and in
+  Video → Models). Choosing it hides the H3-only controls (prompt skills,
+  Refine, cast, references, H3 output and audio settings) and shows a
+  template, a length and the template's words, grouped as the film shows them
+  (Opening, Page 1, Point 2…), each with an everyday name and an example in its
+  tooltip (`huashu_motion.FIELD_GUIDE`). Optional pages or points can be
+  removed and added back, up to what the template draws (three pages in
+  Kinetic type, three points on the Whiteboard); a removed one is left empty
+  and never written. Words left empty are written from the prompt by the local
+  text model, or split from the prompt when no model is free. "Write from
+  prompt" (`POST /api/motion/words`) writes them into the fields first, with
+  Undo, so they can be read and changed. The film runs `om new`, `om set`
   and `om render` in `projects/<slug>/motion/<scene>/` on its own worker, not
   the H3 queue, then lands in Media and at the end of the Video track.
 - Agents use the MCP tools `list_motion_templates` and `propose_motion_film`;

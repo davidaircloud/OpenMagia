@@ -256,6 +256,19 @@ class QuickFilmTests(unittest.TestCase):
                          {"id": "series", "type": "string", "value": "{}"}):
             self.assertFalse(huashu_motion.text_field(variable), variable["id"])
 
+    def test_every_quick_field_has_an_everyday_name_example_and_group(self):
+        for template_id, fields in huashu_motion.FIELD_GUIDE.items():
+            self.assertIn(template_id, huashu_motion.QUICK_TEMPLATES)
+            for var_id in fields:
+                info = huashu_motion.field_info(template_id, var_id)
+                self.assertNotIn(" sub", info["label"].lower())
+                self.assertIn("Example:", info["help"])
+                self.assertTrue(info["group"])
+        self.assertEqual(huashu_motion.field_info("kinetic-type", "item2Key")["label"], "Word to color")
+        self.assertTrue(huashu_motion.field_info("kinetic-type", "item3")["optional"])
+        self.assertFalse(huashu_motion.field_info("kinetic-type", "item1")["optional"])
+        self.assertEqual(huashu_motion.field_info("other", "item1Sub")["label"], "Item 1 sub")
+
     def test_storytime_and_image_templates_are_not_offered(self):
         for hidden in ("storytime", "talking-head", "object-3d", "ui-space", "vox-collage"):
             self.assertNotIn(hidden, huashu_motion.QUICK_TEMPLATES)
@@ -311,6 +324,25 @@ class MotionGenerateRouteTests(unittest.TestCase):
         self.assertFalse(used_model)
         self.assertEqual(values, {"titleWord": "Meet Nova.", "item1": "Plan", "item1Sub": "It plans your day.",
                                   "duration": 12.0})
+
+    def test_left_out_pages_stay_empty_and_are_never_written(self):
+        import server
+        scene = {"prompt": "Meet Nova. It plans your day. Third line.",
+                 "motion": {"template": "kinetic-type", "fields": {"item1": "Plan"}, "off": ["item1Sub"]}}
+        with mock.patch.object(server, "magia_model_available", return_value=False):
+            values, _ = server.motion_values(scene, TEMPLATE)
+        self.assertEqual(values["item1Sub"], "")
+        self.assertEqual(values["titleWord"], "Meet Nova.")
+
+    def test_write_from_prompt_button_and_grouped_fields_are_in_the_panel(self):
+        root = Path(__file__).resolve().parents[1]
+        html = (root / "index.html").read_text(encoding="utf-8")
+        script = (root / "app.js").read_text(encoding="utf-8")
+        self.assertIn('id="motionWordsBtn" class="inlineRefine"', html)
+        self.assertIn("written from your prompt when the film is made", html)
+        self.assertIn("api('/api/motion/words'", script)
+        self.assertIn("data-motion-remove", script)
+        self.assertIn("motion:{template:template.id,fields,off,", script)
 
     def test_motion_scenes_stay_out_of_the_h3_queue(self):
         import copy

@@ -1905,9 +1905,10 @@ def motion_values(scene, template):
     """The words the film shows: what the user typed, the rest written from the prompt."""
     motion = scene.get("motion") or {}
     ids = [field["id"] for field in template["fields"]]
+    off = set(motion.get("off") or [])  # pages or points the person left out: shown empty, never filled
     fixed = {key: str(value).strip() for key, value in dict(motion.get("fields") or {}).items()
-             if key in ids and str(value).strip()}
-    empty = [field for field in template["fields"] if field["id"] not in fixed]
+             if key in ids and key not in off and str(value).strip()}
+    empty = [field for field in template["fields"] if field["id"] not in fixed and field["id"] not in off]
     prompt = str(scene.get("prompt") or "").strip()
     written, used_model = {}, False
     if empty and prompt and magia_model_available():
@@ -1923,7 +1924,7 @@ def motion_values(scene, template):
             written = {}
     if empty and not used_model:
         written = huashu_motion.plain_fill({"fields": empty}, prompt)
-    values = {key: fixed.get(key, written.get(key, "")) for key in ids}
+    values = huashu_motion.tidy_values(template["id"], {key: fixed.get(key, written.get(key, "")) for key in ids})
     if template.get("duration") is not None and motion.get("duration"):
         values["duration"] = max(3, min(120, float(motion["duration"])))
     return values, used_model
@@ -1949,6 +1950,7 @@ def new_motion_scene(project, prompt, motion, name=None, scene_id=None):
             "prompt": prompt, "original_prompt": prompt, "refined_prompt": prompt, "generation_type": "video",
             "video_model": huashu_motion.ID,
             "motion": {"template": template["id"], "fields": fields,
+                       "off": [key for key in dict.fromkeys(motion.get("off") or []) if key in ids],
                        "duration": seconds if template.get("duration") is not None else None},
             "params": {"width": template["width"], "height": template["height"], "frames": int(round(seconds * FPS))},
             "character_ids": [], "character_reference_ids": None, "reference_media_ids": [],
@@ -7498,6 +7500,21 @@ class Handler(BaseHTTPRequestHandler):
             b = self._body()
             pr = create_project(b.get("name") or "Untitled")
             return self._json({"slug": pr["slug"], "name": pr["name"]})
+
+        if p == "/api/motion/words":
+            # Refine for the Words on screen fields: write the empty ones from the prompt now,
+            # so the person can read and change them before the film is made.
+            b = self._body()
+            template = next((t for t in huashu_motion.templates() if t["id"] == b.get("template")), None)
+            if template is None:
+                return self._json({"error": "Choose a Huashu Motion template."}, 400)
+            if not str(b.get("prompt") or "").strip():
+                return self._json({"error": "Describe the film in the prompt first; the words are written from it."}, 400)
+            values, used_model = motion_values({"prompt": str(b["prompt"])[:6000],
+                                                "motion": {"fields": b.get("fields") or {}, "off": b.get("off") or []}},
+                                               template)
+            values.pop("duration", None)
+            return self._json({"values": values, "used_model": used_model})
 
         if p == "/api/projects/switch":
             b = self._body()
