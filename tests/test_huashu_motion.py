@@ -239,5 +239,126 @@ class EngineSkillRouteTests(unittest.TestCase):
         self.assertIn("Huashu Motion", (root / "NOTICE.md").read_text())
 
 
+TEMPLATE = {"id": "kinetic-type", "name": "Kinetic type", "summary": "Words are the actors.", "aspect": "16:9",
+            "width": 1920, "height": 1080, "duration": 8,
+            "fields": [{"id": "titleWord", "label": "Title word"}, {"id": "item1", "label": "Item 1"},
+                       {"id": "item1Sub", "label": "Item 1 sub"}]}
+
+
+class QuickFilmTests(unittest.TestCase):
+    def test_field_names_are_readable_and_only_words_are_offered(self):
+        self.assertEqual(huashu_motion.humanize("item1Sub"), "Item 1 sub")
+        self.assertEqual(huashu_motion.humanize("titleWord"), "Title word")
+        self.assertTrue(huashu_motion.text_field({"id": "title", "type": "string", "value": "Hello"}))
+        for variable in ({"id": "palette", "type": "string", "value": "[[1]]"},
+                         {"id": "shotImage", "type": "string", "value": "assets/chart.png"},
+                         {"id": "duration", "type": "number", "value": 8},
+                         {"id": "series", "type": "string", "value": "{}"}):
+            self.assertFalse(huashu_motion.text_field(variable), variable["id"])
+
+    def test_storytime_and_image_templates_are_not_offered(self):
+        for hidden in ("storytime", "talking-head", "object-3d", "ui-space", "vox-collage"):
+            self.assertNotIn(hidden, huashu_motion.QUICK_TEMPLATES)
+
+    def test_words_without_a_model_fill_in_order_and_never_keep_defaults(self):
+        words = huashu_motion.plain_fill(TEMPLATE, "Meet Nova. It plans your day.")
+        self.assertEqual(words, {"titleWord": "Meet Nova.", "item1": "It plans your day.", "item1Sub": ""})
+
+    def test_model_words_keep_only_known_fields(self):
+        words = huashu_motion.parse_fill({"titleWord": "  Meet   Nova ", "evil": "x", "item1": ["no"]}, TEMPLATE)
+        self.assertEqual(words, {"titleWord": "Meet Nova"})
+        prompt = huashu_motion.fill_instruction(TEMPLATE, "A launch film", {"titleWord": "Nova"})
+        self.assertIn("item1Sub", prompt)
+        self.assertNotIn("- titleWord: Title word", prompt)
+
+    def test_make_film_runs_new_set_render_in_order(self):
+        calls = []
+        def fake_run(args, cwd, timeout=120, on_process=None):
+            calls.append(list(args))
+            if args[0] == "render":
+                out = Path(args[1]) / "out"
+                out.mkdir(parents=True)
+                (out / "film-v1.mp4").write_bytes(b"mp4")
+                return str(out / "film-v1.mp4") + "\n"
+            return ""
+        with tempfile.TemporaryDirectory() as folder, \
+             mock.patch.object(huashu_motion, "state", return_value={"ready": True}), \
+             mock.patch.object(huashu_motion, "_run", side_effect=fake_run):
+            work = Path(folder) / "motion" / "abc"
+            film = huashu_motion.make_film(work, "kinetic-type", {"titleWord": "Meet Nova", "bad key": "x", "item1": ""})
+            self.assertEqual(film.name, "film-v1.mp4")
+        self.assertEqual([c[0] for c in calls], ["new", "set", "render"])
+        self.assertEqual(calls[0][-2:], ["--template", "kinetic-type"])
+        self.assertEqual(calls[1][1:3], ["titleWord=Meet Nova", "item1="])
+        self.assertIn("--silent", calls[2])
+
+    def test_make_film_refuses_hidden_templates(self):
+        with self.assertRaises(ValueError):
+            huashu_motion.make_film("/tmp/x", "storytime", {})
+
+
+class MotionGenerateRouteTests(unittest.TestCase):
+    def test_motion_values_use_typed_words_then_the_prompt(self):
+        import server
+        scene = {"prompt": "Meet Nova. It plans your day.",
+                 "motion": {"template": "kinetic-type", "fields": {"item1": "Plan"}, "duration": 12}}
+        with mock.patch.object(server, "magia_model_available", return_value=False):
+            values, used_model = server.motion_values(scene, TEMPLATE)
+        self.assertFalse(used_model)
+        self.assertEqual(values, {"titleWord": "Meet Nova.", "item1": "Plan", "item1Sub": "It plans your day.",
+                                  "duration": 12.0})
+
+    def test_motion_scenes_stay_out_of_the_h3_queue(self):
+        import copy
+        import server
+        persisted = {"slug": "test", "sheets": [], "media": [],
+                     "scenes": [{"id": "film", "status": "queued", "video_model": "huashu-motion"},
+                                {"id": "shot", "status": "queued"}]}
+        with mock.patch.object(server, "active_job", None), mock.patch.object(server, "sheet_active", None), \
+             mock.patch.object(server, "queue", []), mock.patch.object(server, "sheet_queue", []), \
+             mock.patch.object(server, "load_project_slug", side_effect=lambda slug: copy.deepcopy(persisted)), \
+             mock.patch.object(server, "save_project"), mock.patch.object(server, "pump_queue"):
+            server.recover_queue({"slug": "test"})
+            self.assertEqual(server.queue, ["shot"])
+
+    def test_motion_job_adds_media_and_a_timeline_clip(self):
+        import server
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = {"slug": "test", "media": [], "tracks": [{"id": "V1", "kind": "video", "clips": []}],
+                       "scenes": [{"id": "film", "name": "Scene 1", "status": "queued", "prompt": "Meet Nova",
+                                   "video_model": "huashu-motion", "params": {"width": 1920, "height": 1080},
+                                   "motion": {"template": "kinetic-type", "fields": {}}}]}
+            rendered = root / "render.mp4"
+            rendered.write_bytes(b"mp4")
+            with mock.patch.object(server, "load_project_slug", return_value=project), \
+                 mock.patch.object(server, "save_project"), mock.patch.object(server, "proj_dir", return_value=root), \
+                 mock.patch.object(server, "magia_model_available", return_value=False), \
+                 mock.patch.object(server.huashu_motion, "templates", return_value=[TEMPLATE]), \
+                 mock.patch.object(server.huashu_motion, "make_film", return_value=rendered), \
+                 mock.patch.object(server.nle, "probe", return_value={"duration": 8.0, "w": 1920, "h": 1080, "hasAudio": False}), \
+                 mock.patch.object(server.nle, "make_thumb", return_value=False), \
+                 mock.patch.object(server.nle, "extract_frame", return_value=False), \
+                 mock.patch.object(server, "pump_motion"):
+                server.run_motion_job("film", "test")
+            scene = project["scenes"][0]
+            self.assertEqual(scene["status"], "ready", scene.get("error"))
+            media = project["media"][0]
+            self.assertEqual(media["generation"]["engine"], "huashu-motion")
+            self.assertEqual(media["src"], "media/gen-film.mp4")
+            clip = project["tracks"][0]["clips"][0]
+            self.assertEqual((clip["mediaId"], clip["start"], clip["out"]), (media["id"], 0.0, 8.0))
+            self.assertTrue((root / "media" / "gen-film.mp4").is_file())
+
+    def test_generate_panel_offers_motion_and_hides_h3_only_controls(self):
+        root = Path(huashu_motion.__file__).resolve().parent
+        app = (root / "app.js").read_text()
+        self.assertIn("id:'huashu-motion',name:'Huashu Motion',type:'Video'", app)
+        self.assertIn("Make motion film", app)
+        for h3_only in ("#promptSkillBtn", "#guideBtn", ".composerContext", "#sharedStyleDetails"):
+            self.assertIn(h3_only, app[app.index("function applyMotionMode"):app.index("async function generateMotion")])
+        self.assertIn('id="motionOptions"', (root / "index.html").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

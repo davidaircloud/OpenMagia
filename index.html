@@ -154,6 +154,19 @@
           </div>
         </div>
       </section>
+      <section class="generationOptions" id="motionOptions" hidden>
+        <div class="generationGroup">
+          <div class="generationGroupHead"><span>Film</span><small>Huashu Motion</small></div>
+          <div class="generationGrid outputGrid">
+            <div class="field"><label>Template <span class="info" id="motionTemplateInfo" tabindex="0" role="img" aria-label="About this template" data-tooltip="">i</span></label><select class="txt" id="motionTemplate"></select></div>
+            <div class="field" id="motionLengthField"><label>Length <span class="hint">Seconds</span></label><input class="txt" type="number" id="motionLength" min="3" max="120" step="1" inputmode="numeric"></div>
+          </div>
+        </div>
+        <div class="generationGroup">
+          <div class="generationGroupHead"><span>Words on screen</span><small>Optional</small></div>
+          <div class="generationGrid outputGrid" id="motionFields"></div>
+        </div>
+      </section>
       </div>
 
       <!-- Music scene. YuE 2 is a song composer, not a clip renderer: it takes the

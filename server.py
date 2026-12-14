@@ -1876,6 +1876,209 @@ def install_engine_skill(update=False):
         model_installs[component] = {"status": "error", "message": str(exc)}
 
 
+# --- Huashu Motion films ------------------------------------------------------
+# Motion films have their own one-at-a-time worker, apart from the H3 queue, so
+# an H3 render and a motion film can run at the same time (plan, phase 2).
+motion_queue = []
+motion_active = None
+motion_proc = None
+motion_lock = threading.RLock()
+_motion_ready_cache = {"at": 0.0, "key": None, "value": None}
+
+
+def is_motion_scene(scene):
+    return (scene or {}).get("video_model") == huashu_motion.ID
+
+
+def motion_engine_state():
+    """Cheap installed/ready flags for /api/state, re-checked every 15 s."""
+    key = json.dumps(model_installs.get(huashu_motion.ID) or {}, sort_keys=True)
+    cache = _motion_ready_cache
+    if cache["value"] is None or cache["key"] != key or time.time() - cache["at"] > 15:
+        current = huashu_motion.state(include_size=False)
+        cache.update(at=time.time(), key=key,
+                     value={"installed": current["installed"], "ready": current["ready"]})
+    return dict(cache["value"])
+
+
+def motion_values(scene, template):
+    """The words the film shows: what the user typed, the rest written from the prompt."""
+    motion = scene.get("motion") or {}
+    ids = [field["id"] for field in template["fields"]]
+    fixed = {key: str(value).strip() for key, value in dict(motion.get("fields") or {}).items()
+             if key in ids and str(value).strip()}
+    empty = [field for field in template["fields"] if field["id"] not in fixed]
+    prompt = str(scene.get("prompt") or "").strip()
+    written, used_model = {}, False
+    if empty and prompt and magia_model_available():
+        instruction = huashu_motion.fill_instruction(template, prompt, fixed)
+        cmd = [FORMATTER_BIN, "-m", FORMATTER_MODEL, "-p", instruction, "-n", "700", "--temp", "0.3",
+               "--seed", "0", "--no-display-prompt", "--log-disable", "--single-turn", "--simple-io"]
+        try:
+            run = run_magia_model(cmd, timeout=90)
+            raw = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", run.stdout)
+            written = huashu_motion.parse_fill(_last_json_object(raw), {"fields": empty})
+            used_model = run.returncode == 0 and bool(written)
+        except (OSError, subprocess.TimeoutExpired, ValueError, json.JSONDecodeError):
+            written = {}
+    if empty and not used_model:
+        written = huashu_motion.plain_fill({"fields": empty}, prompt)
+    values = {key: fixed.get(key, written.get(key, "")) for key in ids}
+    if template.get("duration") is not None and motion.get("duration"):
+        values["duration"] = max(3, min(120, float(motion["duration"])))
+    return values, used_model
+
+
+def enqueue_motion(scene_id, slug):
+    with lock:
+        project = load_project_slug(slug)
+        scene = next((s for s in project["scenes"] if s["id"] == scene_id), None)
+        if scene is None:
+            return
+        if scene.get("status") != "running":
+            scene["status"], scene["error"] = "queued", None
+        pending = next((m for m in project.get("media", []) if m.get("scene_id") == scene_id), None)
+        if pending:
+            pending["status"] = scene["status"]
+            pending.pop("error", None)
+        else:
+            project["media"].append({
+                "id": uuid.uuid4().hex[:10], "asset_uid": uuid.uuid4().hex[:16], "src": "", "name": scene["name"],
+                "kind": "video", "duration": 0, "w": scene["params"]["width"], "h": scene["params"]["height"],
+                "hasAudio": False, "source": "generated", "status": scene["status"], "scene_id": scene_id,
+                "generation": {"engine": huashu_motion.ID, "prompt": scene.get("prompt", ""),
+                               "params": dict(scene.get("params") or {}), "type": "video",
+                               "template": (scene.get("motion") or {}).get("template")}})
+        save_project(project)
+    with motion_lock:
+        if scene_id != motion_active and scene_id not in motion_queue:
+            motion_queue.append(scene_id)
+    pump_motion(slug)
+
+
+def pump_motion(slug):
+    global motion_active
+    with motion_lock:
+        if motion_active is not None or not motion_queue:
+            return
+        motion_active = motion_queue.pop(0)
+        threading.Thread(target=run_motion_job, args=(motion_active, slug), daemon=True).start()
+
+
+def recover_motion_queue(project):
+    """After a restart, queued or interrupted motion films start again."""
+    slug = project.get("slug")
+    with motion_lock:
+        if motion_active is not None or motion_queue:
+            return
+        waiting = [s["id"] for s in load_project_slug(slug).get("scenes", [])
+                   if is_motion_scene(s) and s.get("status") in ("queued", "running")]
+    for scene_id in waiting:
+        with lock:
+            latest = load_project_slug(slug)
+            scene = next((s for s in latest["scenes"] if s["id"] == scene_id), None)
+            if scene:
+                scene["status"] = "queued"
+                save_project(latest)
+        enqueue_motion(scene_id, slug)
+
+
+def cancel_motion(scene_ids):
+    with motion_lock:
+        motion_queue[:] = [sid for sid in motion_queue if sid not in scene_ids]
+        if motion_active in scene_ids and motion_proc is not None:
+            terminate_process_tree(motion_proc)
+
+
+def run_motion_job(scene_id, slug):
+    global motion_active, motion_proc
+    started = time.time()
+    try:
+        with lock:
+            project = load_project_slug(slug)
+            scene = next((s for s in project["scenes"] if s["id"] == scene_id), None)
+            if scene is None:
+                return
+            scene["status"], scene["error"] = "running", None
+            for media in project.get("media", []):
+                if media.get("scene_id") == scene_id:
+                    media["status"] = "running"
+            save_project(project)
+        def report(phase, step):
+            progress[scene_id] = {"phase": phase, "completed": step, "total": 4, "started_at": started}
+        report("writing the words", 0)
+        template_id = (scene.get("motion") or {}).get("template")
+        template = next((t for t in huashu_motion.templates() if t["id"] == template_id), None)
+        if template is None:
+            raise ValueError("Install Huashu Motion in Settings → Models → Skills first.")
+        values, used_model = motion_values(scene, template)
+        pdir = proj_dir(slug)
+        work = pdir / "motion" / scene_id
+        def remember(proc):
+            global motion_proc
+            motion_proc = proc
+        film = huashu_motion.make_film(work, template_id, values,
+                                       lambda phase, step: report(phase, step + 1), remember)
+        report("adding to the project", 4)
+        out = pdir / "media" / f"gen-{scene_id}.mp4"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(film, out)
+        info = nle.probe(out)
+        tdir = pdir / "media" / "thumbs"
+        tdir.mkdir(parents=True, exist_ok=True)
+        thumb = first = last = None
+        try:
+            if nle.make_thumb(out, tdir / f"gen-{scene_id}.jpg"):
+                thumb = f"/media/thumbs/gen-{scene_id}.jpg"
+            if nle.extract_frame(out, tdir / f"gen-{scene_id}-first.jpg", "first"):
+                first = f"/media/thumbs/gen-{scene_id}-first.jpg"
+            if nle.extract_frame(out, tdir / f"gen-{scene_id}-last.jpg", "last"):
+                last = f"/media/thumbs/gen-{scene_id}-last.jpg"
+        except Exception:
+            pass
+        with lock:
+            project = load_project_slug(slug)
+            scene = next((s for s in project["scenes"] if s["id"] == scene_id), None)
+            if scene is None:
+                return
+            media = next((m for m in project["media"] if m.get("scene_id") == scene_id), None)
+            if media is None:
+                media = add_media(project, out, scene["name"], "video", "generated")
+                media["scene_id"] = scene_id
+            media.update({"src": str(out.relative_to(pdir)), "name": scene["name"], "kind": "video",
+                          "source": "generated", "status": "ready", "duration": info["duration"],
+                          "w": info.get("w", 0), "h": info.get("h", 0), "hasAudio": info.get("hasAudio", False)})
+            media.pop("error", None)
+            media["generation"] = {"engine": huashu_motion.ID, "version": huashu_motion.VERSION,
+                                   "prompt": scene.get("prompt", ""), "type": "video", "template": template_id,
+                                   "values": values, "words_from_model": used_model,
+                                   "folder": str(work.relative_to(pdir)), "params": dict(scene.get("params") or {})}
+            if thumb:
+                media["thumb"] = thumb
+            scene["motion"] = {**(scene.get("motion") or {}), "values": values, "folder": str(work.relative_to(pdir))}
+            scene.update(status="ready", error=None, first_frame=first, last_frame=last, mediaId=media["id"])
+            clip = {"id": uuid.uuid4().hex[:10], "mediaId": media["id"], "start": timeline_end(project, BASE_TRACK),
+                    "in": 0.0, "out": info["duration"], "zoom": 1.0, "transition": {"type": "cut", "dur": 0.0},
+                    "muted": False, "detached": False, "sceneId": scene_id}
+            base_track(project)["clips"].append(clip)
+            scene["clipId"] = clip["id"]
+            scene["media"] = media_url(media)
+            save_project(project)
+    except Exception as exc:
+        with lock:
+            latest = load_project_slug(slug)
+            for item in latest.get("scenes", []) + latest.get("media", []):
+                if item.get("id") == scene_id or item.get("scene_id") == scene_id:
+                    item.update(status="error", error=str(exc))
+            save_project(latest)
+    finally:
+        progress.pop(scene_id, None)
+        with motion_lock:
+            motion_proc = None
+            motion_active = None
+        pump_motion(slug)
+
+
 def push_timeline_undo(project,include_analysis=False,include_names=False):
     slug = project.get("slug") or active_slug()
     stack = undo_stacks.setdefault(slug, [])
@@ -5803,7 +6006,8 @@ def recover_queue(project):
                     for media in latest.get('media',[]):
                         if media.get('scene_id')==scene['id']:media.update(status='error',error=scene['error'])
                     changed=True
-                if scene.get("status") not in ("queued", "running"):
+                if scene.get("status") not in ("queued", "running") or is_motion_scene(scene):
+                    # Motion films have their own worker (recover_motion_queue).
                     continue
                 persisted.append(scene["id"])
                 if scene.get("status") != "queued":
@@ -6234,6 +6438,7 @@ class Handler(BaseHTTPRequestHandler):
             # Polling state also heals a queue lost to an app/backend restart.
             # Once a worker is active this is a cheap no-op.
             recover_queue(load_project())
+            recover_motion_queue(load_project())
             with lock:
                 proj = load_project()
                 out = json.loads(json.dumps(proj))
@@ -6280,6 +6485,7 @@ class Handler(BaseHTTPRequestHandler):
                     "qwen_image": qwen_image.state(),
                     "h3_image": h3_image.state(),
                     "image_model": active_image_model(),
+                    "huashu_motion": motion_engine_state(),
                 }
                 return self._json(out)
         if p == "/api/prompt/templates":
@@ -6288,6 +6494,8 @@ class Handler(BaseHTTPRequestHandler):
                                "max_references": MAX_REFERENCES})
         if p == "/api/skills":
             return self._json({**skill_catalog_report(), "engines": [huashu_motion.skill_entry()]})
+        if p == "/api/motion/templates":
+            return self._json({"templates": huashu_motion.templates()})
         if p == "/api/skills/engines":
             return self._json({"engines": [huashu_motion.state()], "notices": huashu_motion.NOTICES})
         if p == "/api/skills/engines/huashu-motion/SKILL.md":
@@ -6930,6 +7138,34 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/scenes":
             b = self._body()
             sid = uuid.uuid4().hex[:10]
+            if b.get("video_model") == huashu_motion.ID:
+                motion = dict(b.get("motion") or {})
+                template = next((t for t in huashu_motion.templates() if t["id"] == motion.get("template")), None)
+                if template is None:
+                    return self._json({"error": "Install Huashu Motion in Settings → Models → Skills, then choose a template."}, 400)
+                ids = {field["id"] for field in template["fields"]}
+                fields = {key: str(value)[:200] for key, value in dict(motion.get("fields") or {}).items() if key in ids}
+                prompt = str(b.get("prompt") or "").strip()
+                if not prompt and not any(str(v).strip() for v in fields.values()):
+                    return self._json({"error": "Describe the film or type its words first."}, 400)
+                seconds = float(motion.get("duration") or template.get("duration") or 8)
+                seconds = max(3.0, min(120.0, seconds))
+                s = {"id": sid, "name": b.get("name") or next_scene_name(proj), "prompt": prompt,
+                     "original_prompt": prompt, "refined_prompt": prompt, "generation_type": "video",
+                     "video_model": huashu_motion.ID,
+                     "motion": {"template": template["id"], "fields": fields,
+                                "duration": seconds if template.get("duration") is not None else None},
+                     "params": {"width": template["width"], "height": template["height"],
+                                "frames": int(round(seconds * FPS))},
+                     "character_ids": [], "character_reference_ids": None, "reference_media_ids": [],
+                     "chain": False, "source_media_id": None, "status": "idle", "error": None,
+                     "media": None, "mediaId": None, "clipId": None, "first_frame": None, "last_frame": None}
+                with lock:
+                    latest = load_project()
+                    latest["scenes"].append(s)
+                    latest["order"].append(sid)
+                    save_project(latest)
+                return self._json(s)
             # default to every cast member so the reference image is sent; the
             # client can still send an explicit (possibly empty) list to opt out
             if "character_ids" in b:
@@ -7215,6 +7451,11 @@ class Handler(BaseHTTPRequestHandler):
             target_scene = next((s for s in proj["scenes"] if s["id"] == sid), None)
             if not target_scene:
                 return self._json({"error": "no such scene"}, 404)
+            if is_motion_scene(target_scene):
+                if not motion_engine_state()["ready"]:
+                    return self._json({"error": "Install Huashu Motion in Settings → Models → Skills first."}, 400)
+                enqueue_motion(sid, proj["slug"])
+                return self._json({"ok": True, "queued": [sid]})
             try:
                 target_references = scene_all_references(target_scene, proj)
                 validate_reference_availability(target_references)
@@ -7255,6 +7496,7 @@ class Handler(BaseHTTPRequestHandler):
 
         m = re.match(r"^/api/scenes/([\w-]+)/cancel$", p)
         if m:
+            cancel_motion({m.group(1)})
             cancelled = cancel_scene_tree(m.group(1))
             return self._json({"ok": True, "cancelled": cancelled})
 

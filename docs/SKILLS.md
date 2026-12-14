@@ -93,6 +93,16 @@ user's own Chrome.
   they are never mixed into the prompt-skill catalog.
 - GSAP's free license forbids no-code visual animation builders, so films are
   edited through text, values and AI requests, never a keyframe editor.
+- Once installed it appears in Generate → Video → Models. Choosing it hides the
+  H3-only controls (prompt skills, Refine, cast, references, H3 output and
+  audio settings) and shows a template, a length and the template's words.
+  Words left empty are written from the prompt by the local text model, or
+  split from the prompt when no model is free. The film runs `om new`, `om set`
+  and `om render` in `projects/<slug>/motion/<scene>/` on its own worker, not
+  the H3 queue, then lands in Media and at the end of the Video track.
+- Only templates that need nothing but words are offered for now. Templates
+  that want your screenshots or a talking-head video wait for the director
+  phase; `storytime` stays hidden because its character is not MIT.
 
 ## Adding a bundled skill
 

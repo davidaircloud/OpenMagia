@@ -2511,7 +2511,7 @@ function renderPickerDetail() {
       renderGenerate(); closeComposerPicker();
     }
     else if (sourceMode) { sourceSelection = { mediaId:item.id, frame:pendingSourceFrame, name:item.name }; renderSourceContext(); closeComposerPicker(); }
-    else if (modelMode) { try{if(item.type==='Image')await selectImageBackend(item.id);else if(item.backend)await api('/api/models/select',{method:'POST',body:{kind:'h3_backend',model_id:item.backend,role:'video_generation'}});else if(item.id==='music')$('#genType').value='music';await refresh();applyGenerationType();closeComposerPicker();}catch(error){toast(error.message,'err');} }
+    else if (modelMode) { try{if(item.id==='huashu-motion')setVideoEngine('huashu-motion');else if(item.type==='Video')setVideoEngine('');if(item.type==='Image')await selectImageBackend(item.id);else if(item.backend)await api('/api/models/select',{method:'POST',body:{kind:'h3_backend',model_id:item.backend,role:'video_generation'}});else if(item.id==='music')$('#genType').value='music';await refresh();applyGenerationType();closeComposerPicker();}catch(error){toast(error.message,'err');} }
     else if (styleMode) applyProjectStyle(item);
     else if(composerPickerMode==='music-skills'){if(musicSkillId!==item.id)musicSkillCustomization='';musicSkillId=item.id;renderMusicSkills();compileMusicPreview(true);closeComposerPicker();$('#musicPrompt').focus();}
     else { activePromptSkill = item; renderActivePromptSkill(); closeComposerPicker(); $('#genPrompt').focus(); }
@@ -2925,7 +2925,9 @@ function syncVideoModelCards(){
     {id:'fastvideo',backend:'fastvideo',name:'FastVideo',type:'Video',detail:'Text and image references · 8 passes · 5–15 seconds'}
   ];
   for(const entry of entries){const ready=(engine&&engine.video_backends||[]).find(item=>item.id===entry.backend);entry.available=ready?!!ready.ready:!!(engine&&engine.h3_bin_ok&&(entry.id==='h3'||entry.backend===engine.h3_backend));const current=MODEL_CATALOG.find(item=>item.id===entry.id);if(current)Object.assign(current,entry);else MODEL_CATALOG.push(entry);}
-  selectedModel=(engine&&engine.h3_backend)==='h3-metal'?'h3':engine&&engine.h3_backend||'h3';
+  const motion={id:'huashu-motion',name:'Huashu Motion',type:'Video',detail:'Motion graphics from a template · titles, lists and explainers',available:!!engine?.huashu_motion?.ready};
+  const motionCard=MODEL_CATALOG.find(item=>item.id===motion.id);if(motionCard)Object.assign(motionCard,motion);else MODEL_CATALOG.push(motion);
+  selectedModel=motionSelected()?'huashu-motion':(engine&&engine.h3_backend)==='h3-metal'?'h3':engine&&engine.h3_backend||'h3';
   const active=MODEL_CATALOG.find(item=>item.id===selectedModel);
   const model=$('#genType').value==='image'?imageModelCards().find(item=>item.id===currentImageModel()):active;
   $('#modelPickerBtn').textContent='▣ Models · '+(model?.name||'Default');
@@ -2964,6 +2966,74 @@ async function selectImageBackend(modelId){
   await refresh(true);
 }
 
+/* Huashu Motion in Generate → Video (phase 2 Quick path). The choice is kept in
+   this browser; picking an H3 model in the same list switches back. */
+var videoEngineChoice=localStorage.getItem('openmagia.videoEngine')||'',motionTemplates=[],motionDrafts={},motionLoading=null;
+function setVideoEngine(id){videoEngineChoice=id;if(id)localStorage.setItem('openmagia.videoEngine',id);else localStorage.removeItem('openmagia.videoEngine');}
+function motionSelected(){return videoEngineChoice==='huashu-motion'&&!!engine?.huashu_motion?.ready;}
+function currentMotionTemplate(){return motionTemplates.find(item=>item.id===$('#motionTemplate')?.value)||motionTemplates[0]||null;}
+async function loadMotionTemplates(){
+  if(motionTemplates.length)return motionTemplates;
+  motionLoading=motionLoading||api('/api/motion/templates').then(result=>{motionTemplates=result.templates||[];renderMotionOptions();return motionTemplates;}).finally(()=>{motionLoading=null;});
+  return motionLoading;
+}
+function saveMotionDrafts(){$$('#motionFields input').forEach(input=>{motionDrafts[input.dataset.motionField]=input.value;});}
+function renderMotionOptions(){
+  const select=$('#motionTemplate');if(!select)return;
+  const keep=select.value||localStorage.getItem('openmagia.motionTemplate')||'kinetic-type';
+  select.innerHTML=motionTemplates.map(item=>'<option value="'+esc(item.id)+'">'+esc(item.name)+'</option>').join('');
+  if(motionTemplates.some(item=>item.id===keep))select.value=keep;
+  const template=currentMotionTemplate();
+  $('#motionTemplateInfo').dataset.tooltip=template?template.summary:'';
+  $('#motionLengthField').hidden=!template||template.duration==null;
+  if(template&&template.duration!=null&&!$('#motionLength').dataset.edited)$('#motionLength').value=Math.round(template.duration);
+  $('#motionFields').innerHTML=(template?template.fields:[]).map(field=>'<div class="field"><label for="motion-'+esc(field.id)+'">'+esc(field.label)+'</label><input class="txt" id="motion-'+esc(field.id)+'" data-motion-field="'+esc(template.id+':'+field.id)+'" placeholder="Written from your prompt" value="'+esc(motionDrafts[template.id+':'+field.id]||'')+'"></div>').join('');
+}
+function bindMotionOptions(){
+  const select=$('#motionTemplate');if(!select||select.dataset.bound)return;select.dataset.bound='1';
+  select.addEventListener('change',()=>{saveMotionDrafts();localStorage.setItem('openmagia.motionTemplate',select.value);$('#motionLength').dataset.edited='';renderMotionOptions();});
+  $('#motionLength').addEventListener('input',()=>{$('#motionLength').dataset.edited='1';});
+  $('#motionFields').addEventListener('input',saveMotionDrafts);
+}
+function applyMotionMode(on){
+  const generate=$('#generate');if(!generate)return;
+  generate.classList.toggle('motionMode',on);
+  for(const element of [$('.composerContext',generate),$('.composerMeta',generate),$('#promptSkillBtn'),$('#guideBtn'),$('#activePromptSkills'),$('#sharedStyleDetails'),$('#videoGenerationControls > .generationOptions:not(#motionOptions)')])if(element)element.hidden=on;
+  $('#motionOptions').hidden=!on;
+  if(!on)return;
+  if(activePromptSkill){activePromptSkill=null;renderActivePromptSkill();}
+  $('#genPrompt').placeholder='Describe the film: what it is about and the words it should show…';
+  bindMotionOptions();
+  if(motionTemplates.length)renderMotionOptions();else loadMotionTemplates().catch(error=>toast(error.message,'err'));
+}
+async function generateMotion(){
+  if(generationSubmitting)return;
+  const template=currentMotionTemplate();
+  if(!template){toast('Huashu Motion templates are still loading','err');return;}
+  saveMotionDrafts();
+  const fields={};for(const field of template.fields){const value=(motionDrafts[template.id+':'+field.id]||'').trim();if(value)fields[field.id]=value;}
+  const prompt=$('#genPrompt').value.trim();
+  if(!prompt&&!Object.keys(fields).length){toast('Describe the film or type its words first','err');return;}
+  generationSubmitting=true;const button=$('#genBtn');button.disabled=true;button.setAttribute('aria-busy','true');applyGenerationType();
+  let accepted=false;
+  try{
+    // Templates are drawn at their own size. An empty project takes the film's shape,
+    // as H3 scenes set the canvas; a timeline with clips keeps its canvas.
+    const filmAspect=canvasAspect({width:template.width,height:template.height});
+    const empty=!(state.tracks||[]).some(track=>(track.clips||[]).length);
+    if(filmAspect!==canvasAspect(state.canvas)){
+      if(empty)await api('/api/project',{method:'POST',body:{canvas:aspectCanvas(filmAspect)}});
+      else toast('This template makes a '+filmAspect+' film; your project canvas stays '+canvasAspect(state.canvas)+'.','ok');
+    }
+    const scene=await api('/api/scenes',{method:'POST',body:{video_model:'huashu-motion',prompt,motion:{template:template.id,fields,duration:$('#motionLengthField').hidden?null:+$('#motionLength').value||template.duration}}});
+    await api('/api/scenes/'+scene.id+'/generate',{method:'POST'});
+    accepted=true;toast('Motion film queued','ok');
+    $('#genPrompt').value='';for(const field of template.fields)motionDrafts[template.id+':'+field.id]='';renderMotionOptions();
+    await refresh();
+  }catch(error){toast(error.message,'err');}
+  finally{generationSubmitting=false;button.removeAttribute('aria-busy');applyGenerationType();if(accepted)button.focus({preventScroll:true});}
+}
+
 function applyGenerationType() {
   syncVideoModelCards();
   syncMusicModelCard();
@@ -2989,8 +3059,10 @@ function applyGenerationType() {
   controls.hidden=!(isVideo||isImage);if(musicBox)musicBox.hidden=!isMusic;
   notice.hidden=isVideo||isImage||(isMusic&&musicOk);button.disabled=!(isVideo||isImage||isMusic)||isMusic&&!musicOk||generationSubmitting;
   $('#generate').classList.toggle('imageMode',isImage);$('#generate').classList.toggle('musicMode',isMusic);
-  button.querySelector('span').textContent=generationSubmitting?'Generating…':(isMusic?'Generate song':isImage?'Generate image':isVideo?'Generate scene':'Generation unavailable');
+  const motion=isVideo&&motionSelected();
+  button.querySelector('span').textContent=generationSubmitting?'Generating…':(isMusic?'Generate song':isImage?'Generate image':motion?'Make motion film':isVideo?'Generate scene':'Generation unavailable');
   $('#genPrompt').placeholder=isImage?'Describe one finished image: subject, composition, environment, lighting, materials, and exact text…':'Describe the scene, action, camera, dialogue or visible text…';
+  applyMotionMode(motion);if(motion)$('#modelCapabilityNotice').hidden=true;
   if(isImage){notice.innerHTML='';sourceSelection=null;renderSourceContext();}
   else if(isStoryboard){notice.innerHTML='<button id="openStoryboardBtn" class="btn primary" type="button">Open storyboard full screen</button>';$('#openStoryboardBtn').addEventListener('click',openStoryboard);}
   else if(isMusic){notice.innerHTML=musicNoticeMarkup();const jump=$('#musicGoSettings');if(jump)jump.addEventListener('click',()=>setHubView('settings'));bindMusicComposer();compileMusicPreview(true);}
@@ -3147,6 +3219,7 @@ function renameScene(s) {
 
 async function generate() {
   if ($('#genType') && $('#genType').value === 'music') return generateMusic();
+  if ($('#genType') && $('#genType').value === 'video' && motionSelected()) return generateMotion();
   if (generationSubmitting) return;
   const generationType=$('#genType').value==='image'?'image':'video';
   const prompt = $('#genPrompt').value.trim();

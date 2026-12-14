@@ -463,3 +463,140 @@ def uninstall():
             raise ValueError("OpenMagia has no safe Huashu Motion installation receipt.")
     shutil.rmtree(target)
     return {"ok": True, "removed": str(target)}
+
+
+# --- quick films ----------------------------------------------------------------
+#
+# Phase 2 "Quick" path from the plan: pick a template, fill its words, render.
+# Only templates that need nothing but words are offered. The others want your
+# own screenshots or a talking-head video (later phases), and storytime uses
+# the "bean Huashu" character, which is not MIT and stays hidden.
+
+QUICK_TEMPLATES = {
+    "kinetic-type": "Kinetic type",
+    "whiteboard": "Whiteboard",
+    "kurzgesagt": "Flat science explainer",
+    "blank": "Title and number",
+}
+_NOT_TEXT = re.compile(r"(image|screen|shot|svg|talk|palette|series|rect|colors?|curve\d*)$", re.IGNORECASE)
+_template_cache = {}
+
+
+def humanize(var_id):
+    """titleWord -> Title word, item1Sub -> Item 1 sub."""
+    words = re.sub(r"(?<=[a-z])(?=[A-Z0-9])|(?<=[0-9])(?=[A-Za-z])", " ", str(var_id)).lower().split()
+    text = " ".join(words)
+    return text[:1].upper() + text[1:]
+
+
+def text_field(variable):
+    value = variable.get("value")
+    return (variable.get("type") == "string" and not _NOT_TEXT.search(str(variable.get("id") or ""))
+            and not str(value or "").lstrip().startswith(("[", "{")))
+
+
+def _run(args, cwd, timeout=120, on_process=None):
+    """Run one om command; on_process lets the caller cancel a long render."""
+    proc = subprocess.Popen(om_command(*args), cwd=str(cwd), env=om_env(), stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    if on_process:
+        on_process(proc)
+    try:
+        output, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        output, _ = proc.communicate()
+        raise RuntimeError(f"Huashu Motion took longer than {timeout // 60} minutes: om {args[0]}")
+    finally:
+        if on_process:
+            on_process(None)
+    if proc.returncode:
+        tail = "\n".join((output or "").strip().splitlines()[-6:])
+        raise RuntimeError(f"om {args[0]} failed: {tail or 'no output'}")
+    return output or ""
+
+
+def scan(folder):
+    return json.loads(_run(["scan", str(folder)], Path(folder).parent))
+
+
+def templates():
+    """The Quick templates with the words each one shows on screen."""
+    if not state(include_size=False)["ready"]:
+        return []
+    if VERSION in _template_cache:
+        return _template_cache[VERSION]
+    result = []
+    for template_id, name in QUICK_TEMPLATES.items():
+        folder = PACKAGE / "templates" / template_id
+        try:
+            manifest = json.loads((folder / "template.json").read_text(encoding="utf-8"))
+            found = scan(folder)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        variables = found.get("variables") or []
+        duration = next((v.get("value") for v in variables if v.get("id") == "duration"), None)
+        result.append({
+            "id": template_id, "name": name, "summary": manifest.get("summary", ""),
+            "aspect": manifest.get("aspect", "16:9"), "width": found.get("width"), "height": found.get("height"),
+            "duration": duration,
+            "fields": [{"id": v["id"], "label": humanize(v["id"])} for v in variables if text_field(v)],
+        })
+    _template_cache[VERSION] = result
+    return result
+
+
+def fill_instruction(template, prompt, fixed):
+    """Ask a text model for the on-screen words, as JSON keyed by field id."""
+    empty = [f for f in template["fields"] if not str(fixed.get(f["id"]) or "").strip()]
+    lines = "\n".join(f'- {f["id"]}: {f["label"]}' for f in empty)
+    given = "\n".join(f"- {key}: {value}" for key, value in fixed.items() if str(value).strip())
+    return ("Write the on-screen words for a short motion-graphics film. Return JSON only, one object whose keys are "
+            "exactly the field ids below and whose values are short strings: titles at most 5 words, other lines "
+            "at most 8 words. Use the language of the idea. A field whose name ends in Key or is highlightWord must "
+            "repeat a word that appears in its matching line. Use an empty string for a field the idea has no use "
+            f"for.\nTemplate: {template['name']}. {template.get('summary', '')}\nFIELDS:\n{lines}\n"
+            f"ALREADY WRITTEN BY THE USER:\n{given or 'nothing'}\nIDEA:\n{str(prompt)[:4000]}")
+
+
+def parse_fill(data, template):
+    ids = {f["id"] for f in template["fields"]}
+    if not isinstance(data, dict):
+        return {}
+    return {key: re.sub(r"\s+", " ", str(value)).strip()[:120] for key, value in data.items()
+            if key in ids and isinstance(value, (str, int, float))}
+
+
+def plain_fill(template, prompt):
+    """No text model: the prompt's phrases go into the fields in order."""
+    phrases = [p.strip(" -–—,;:") for p in re.split(r"(?<=[.!?])\s+|\n+|\s*[;|]\s*", str(prompt or "")) if p.strip(" -–—,;:")]
+    return {field["id"]: (phrases[index][:120] if index < len(phrases) else "")
+            for index, field in enumerate(template["fields"])}
+
+
+def make_film(work, template_id, values, report=None, on_process=None):
+    """om new + om set + om render. Returns the rendered mp4."""
+    if template_id not in QUICK_TEMPLATES:
+        raise ValueError("Choose one of the Huashu Motion templates.")
+    if not state(include_size=False)["ready"]:
+        raise ValueError("Install Huashu Motion in Settings → Models → Skills first.")
+    work = Path(work)
+    if work.exists():
+        shutil.rmtree(work)
+    work.parent.mkdir(parents=True, exist_ok=True)
+    report = report or (lambda *_: None)
+    report("starting the film", 0)
+    _run(["new", str(work), "--template", template_id], work.parent)
+    pairs = [f"{key}={value}" for key, value in values.items()
+             if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", str(key))]
+    if pairs:
+        report("writing the words", 1)
+        _run(["set", *pairs, str(work)], work.parent)
+    report("drawing in Chrome", 2)
+    output = _run(["render", str(work), "--silent"], work.parent, timeout=1200, on_process=on_process)
+    films = sorted((work / "out").glob("*.mp4"), key=lambda p: p.stat().st_mtime)
+    named = [line.strip() for line in output.splitlines() if line.strip().endswith(".mp4")]
+    film = Path(named[-1]) if named and Path(named[-1]).is_file() else (films[-1] if films else None)
+    if not film:
+        raise RuntimeError("Huashu Motion finished without writing a video.")
+    return film
