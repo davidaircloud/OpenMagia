@@ -67,8 +67,11 @@ def question_reply(message,items):
 
 def parse_decision(text):
     decoder=json.JSONDecoder();objects=[]
-    for match in re.finditer(r'\{',text):
-        try:value,_=decoder.raw_decode(text[match.start():])
+    # Small local models often write JavaScript-style objects ({intent:"edit"}); quote bare keys too.
+    lenient=re.sub(r'([{,]\s*)([A-Za-z_]\w*)\s*:',r'\1"\2":',text)
+    for source in (text,lenient) if lenient!=text else (text,):
+      for match in re.finditer(r'\{',source):
+        try:value,_=decoder.raw_decode(source[match.start():])
         except json.JSONDecodeError:continue
         if isinstance(value,dict) and any(key in value for key in ('intent','adjustments','options','tasks')):objects.append(value)
     return objects[-1] if objects else {}
@@ -99,7 +102,7 @@ def decide(app,message,history,items,prior,playhead=None):
     fallback=copy.deepcopy(result)
     if getattr(app,'magia_model_available',app.formatter_available)() and not re.search(r'generate word subtitles|transcribe',lower):
         prompt=("You are Magia, a concise video-editing assistant. Return one JSON object only. Reply in at most three short sentences. Say gentle movement rather than transforms, and cutaways rather than overlays. Avoid technical implementation terms. "
-          'Schema: {intent:"help"|"clarify"|"edit",reply:string,options:array,recipe_id:string,adjustments:object,clip_ids:array,tasks:array}. '
+          'Schema, with every key in double quotes: {"intent":"help"|"clarify"|"edit","reply":string,"options":array,"recipe_id":string,"adjustments":object,"clip_ids":array,"tasks":array}. '
           'Allowed options: '+','.join(CATEGORIES)+'. Recipe: subtle,narrative,social,cinematic,audio-first. '
           'Map only requested edits; honor exclusions. Never claim to see footage or perform an edit. '
           'If the user asks what you can do, explain these supported features in simple language, not an edit. '
@@ -123,9 +126,16 @@ def decide(app,message,history,items,prior,playhead=None):
                 if isinstance(value.get('tasks'),list):
                     inspector_tools.validate(inspector_tools.TASKS_SCHEMA,value['tasks']);result['tasks']=value['tasks'] or result['tasks']
                 if isinstance(value.get('clip_ids'),list):result['clip_ids']=[identifier for identifier in value['clip_ids'] if isinstance(identifier,str)]
-        except (OSError,ValueError,TypeError,__import__('subprocess').TimeoutExpired):
+        except __import__('subprocess').TimeoutExpired:
             result=fallback
-            result['model_error']='Your selected model did not respond. You can still use guided editing suggestions.'
+            result['model_error']='Your selected model took more than a minute to answer, so here are guided suggestions instead.'
+        except OSError:
+            result=fallback
+            result['model_error']='Your selected model could not start. Check it in Settings → Models; meanwhile here are guided suggestions.'
+        except (ValueError,TypeError):
+            # The model answered, but not with an edit it can describe. Say so plainly.
+            result=fallback
+            result['model_error']='I couldn’t turn that into an edit I can make.'
     if recommend and 'zoom' in inferred:
         result['adjustments']={**result['adjustments'],'zoom':1,'position':{'x':0,'y':0}}
         result['clip_ids']=[c['id'] for c in items if c.get('base_picture')]
@@ -237,6 +247,9 @@ def handle(app,action,body):
         scope='selected' if body.get('scope')=='selected' else 'timeline';selected=str(body.get('selected_clip_id') or '')
         if re.search(r'whole (?:edit|video|timeline)|entire (?:edit|video|timeline)|all (?:of )?(?:the )?(?:clips|videos|scenes|captions|subtitles)',message,re.I):scope='timeline'
         if re.search(r'(?:only|just) (?:this|the selected) clip',message,re.I) and selected:scope='selected'
+        import magia_intent
+        intent_reply=magia_intent.chat(app,snapshot,message,body,context(snapshot,selected,scope))
+        if intent_reply is not None:return intent_reply
         import timeline_arrange
         arrangement=timeline_arrange.chat(app,snapshot,message,body)
         if arrangement is not None:return arrangement
