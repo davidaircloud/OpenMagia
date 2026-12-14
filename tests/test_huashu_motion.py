@@ -360,5 +360,62 @@ class MotionGenerateRouteTests(unittest.TestCase):
         self.assertIn('id="motionOptions"', (root / "index.html").read_text())
 
 
+class MotionAgentToolTests(unittest.TestCase):
+    def fake_app(self, ready=True):
+        import server
+        app = mock.Mock()
+        app.FPS = 24
+        app.lock = mock.MagicMock()
+        app.huashu_motion.templates.return_value = [TEMPLATE]
+        app.motion_engine_state.return_value = {"ready": ready}
+        app.new_motion_scene.side_effect = lambda project, prompt, motion, name=None, scene_id=None: \
+            server.new_motion_scene(project, prompt, motion, name, scene_id)
+        return app
+
+    def test_mcp_offers_motion_tools(self):
+        import openmagia_mcp
+        self.assertEqual(openmagia_mcp.SCHEMAS["list_motion_templates"][0], "motion-templates")
+        self.assertEqual(openmagia_mcp.SCHEMAS["propose_motion_film"][0], "motion-propose")
+        listed = openmagia_mcp.respond({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+        tool = next(t for t in listed if t["name"] == "propose_motion_film")
+        self.assertEqual(tool["inputSchema"]["required"], ["project", "revision", "prompt"])
+
+    def test_template_is_picked_from_the_request(self):
+        import motion_tools
+        self.assertEqual(motion_tools.pick_template("a whiteboard film about sleep"), "whiteboard")
+        self.assertEqual(motion_tools.pick_template("a science explainer about stars"), "kurzgesagt")
+        self.assertEqual(motion_tools.pick_template("make a motion film"), "kinetic-type")
+
+    def test_magia_ignores_other_requests_and_explains_a_missing_install(self):
+        import motion_tools
+        self.assertIsNone(motion_tools.chat(self.fake_app(), {}, "Make the second clip brighter", {}))
+        reply = motion_tools.chat(self.fake_app(ready=False), {}, "Make a motion film about bees", {})
+        self.assertIn("Settings → Models → Skills", reply["reply"])
+
+    def test_proposal_waits_for_apply_then_runs_on_the_motion_worker(self):
+        import server
+        import motion_tools
+        app = self.fake_app()
+        project = {"slug": "test", "scenes": [], "media": [], "tracks": [], "order": [], "productionRequests": []}
+        with mock.patch.object(server.huashu_motion, "templates", return_value=[TEMPLATE]), \
+             mock.patch("production_service.store", side_effect=lambda app, project, candidate, label, summary, spec: {
+                 "candidate": candidate, "label": label, "summary": summary, "spec": spec}) as store:
+            result = motion_tools.propose(app, project, {"prompt": "Three steps to focus", "words": {"titleWord": "Focus"},
+                                                         "seconds": 9})
+        self.assertEqual(result["label"], "Make motion film")
+        request = result["candidate"]["productionRequests"][0]
+        self.assertEqual((request["action"], request["status"], request["scene_ids"]), ("motion", "approved", []))
+        self.assertEqual(request["motion_scene"]["motion"]["fields"], {"titleWord": "Focus"})
+        self.assertEqual(project["scenes"], [])
+        app.enqueue_motion.assert_not_called()
+        app.load_project_slug.return_value = result["candidate"]
+        self.assertTrue(motion_tools.owns(app, "test", result["spec"]))
+        motion_tools.dispatch(app, "test", result["spec"])
+        scene = result["candidate"]["scenes"][0]
+        self.assertEqual(scene["video_model"], "huashu-motion")
+        self.assertEqual(request["scene_ids"], [scene["id"]])
+        app.enqueue_motion.assert_called_once_with(scene["id"], "test")
+
+
 if __name__ == "__main__":
     unittest.main()

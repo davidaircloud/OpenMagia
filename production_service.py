@@ -292,6 +292,8 @@ def new_scene(app,project,sid,prompt,kind,production,shot=None,image_model=None,
 
 def dispatch(app,slug,spec):
     """Runs after confirmation; persist all scene/job identities before dispatch."""
+    import motion_tools
+    if motion_tools.owns(app,slug,spec):return motion_tools.dispatch(app,slug,spec)
     with app.job_lock:
         with app.lock:
             p=app.load_project_slug(slug);request=next((r for r in p.get('productionRequests',[]) if r['id']==spec['request_id']),None)

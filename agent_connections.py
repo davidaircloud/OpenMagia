@@ -12,7 +12,8 @@ AGENT_GUIDE=('Connect the OpenMagia stdio MCP server and keep the editor running
  'Explain the exact proposed changes and wait for the user to confirm before apply_edit. '
  'Use a new request_id for each edit; retry the same request_id only for the identical edit. '
  'Preserve existing nested color/input LUT settings when changing a grade. Reinspect and prepare a new proposal if the revision changes. Original media is not modified; timeline Undo is available. '
- 'You can also use ask_magia and apply_magia_suggestion to create changes with reset controls in Magia.')
+ 'You can also use ask_magia and apply_magia_suggestion to create changes with reset controls in Magia. '
+ 'For motion graphics, call list_motion_templates, then propose_motion_film, and apply it with apply_inspector_edit after the user confirms.')
 
 
 def setup(app):

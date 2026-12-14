@@ -28,6 +28,13 @@ def handle(handler, app, action, body):
             project=app.load_project()
             if body.get('project')!=project['slug']:raise ValueError('The active project changed')
             return generation_tools.propose(app,project,body)
+    if action in ('motion-templates','motion-propose'):
+        import motion_tools
+        if action=='motion-templates':return motion_tools.catalog(app)
+        with app.lock:
+            project=app.load_project()
+            if body.get('project')!=project['slug']:raise ValueError('The active project changed')
+            return motion_tools.propose(app,project,body)
     if action=='close-gaps':
         import timeline_arrange
         with app.lock:

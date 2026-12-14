@@ -216,6 +216,9 @@ def handle(app,action,body):
         import caption_routes
         preflight=caption_routes.preflight(snapshot,message,body)
         if preflight is not None:return preflight
+        import motion_tools
+        motion_reply=motion_tools.chat(app,snapshot,message,body)
+        if motion_reply is not None:return motion_reply
         import production_service
         model_reply=production_service.model_storyboard_chat(app,snapshot,message,body)
         if model_reply is not None:return model_reply

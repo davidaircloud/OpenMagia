@@ -100,6 +100,9 @@ user's own Chrome.
   split from the prompt when no model is free. The film runs `om new`, `om set`
   and `om render` in `projects/<slug>/motion/<scene>/` on its own worker, not
   the H3 queue, then lands in Media and at the end of the Video track.
+- Agents use the MCP tools `list_motion_templates` and `propose_motion_film`;
+  in the Magia side sheet, asking for a "motion film" prepares the same
+  reviewable proposal (`motion_tools.py`).
 - Only templates that need nothing but words are offered for now. Templates
   that want your screenshots or a talking-head video wait for the director
   phase; `storytime` stays hidden because its character is not MIT.

@@ -1929,6 +1929,33 @@ def motion_values(scene, template):
     return values, used_model
 
 
+def new_motion_scene(project, prompt, motion, name=None, scene_id=None):
+    """A motion-film scene for the Generate panel, Magia and MCP alike."""
+    motion = dict(motion or {})
+    template = next((t for t in huashu_motion.templates() if t["id"] == motion.get("template")), None)
+    if template is None:
+        raise ValueError("Install Huashu Motion in Settings → Models → Skills, then choose one of its templates.")
+    ids = {field["id"] for field in template["fields"]}
+    fields = {key: str(value)[:200] for key, value in dict(motion.get("fields") or {}).items() if key in ids}
+    prompt = str(prompt or "").strip()[:6000]
+    if not prompt and not any(str(v).strip() for v in fields.values()):
+        raise ValueError("Describe the film or type its words first.")
+    try:
+        seconds = float(motion.get("duration") or template.get("duration") or 8)
+    except (TypeError, ValueError):
+        raise ValueError("Use a length in seconds.")
+    seconds = max(3.0, min(120.0, seconds))
+    return {"id": scene_id or uuid.uuid4().hex[:10], "name": str(name or "")[:80] or next_scene_name(project),
+            "prompt": prompt, "original_prompt": prompt, "refined_prompt": prompt, "generation_type": "video",
+            "video_model": huashu_motion.ID,
+            "motion": {"template": template["id"], "fields": fields,
+                       "duration": seconds if template.get("duration") is not None else None},
+            "params": {"width": template["width"], "height": template["height"], "frames": int(round(seconds * FPS))},
+            "character_ids": [], "character_reference_ids": None, "reference_media_ids": [],
+            "chain": False, "source_media_id": None, "status": "idle", "error": None,
+            "media": None, "mediaId": None, "clipId": None, "first_frame": None, "last_frame": None}
+
+
 def enqueue_motion(scene_id, slug):
     with lock:
         project = load_project_slug(slug)
@@ -7139,27 +7166,10 @@ class Handler(BaseHTTPRequestHandler):
             b = self._body()
             sid = uuid.uuid4().hex[:10]
             if b.get("video_model") == huashu_motion.ID:
-                motion = dict(b.get("motion") or {})
-                template = next((t for t in huashu_motion.templates() if t["id"] == motion.get("template")), None)
-                if template is None:
-                    return self._json({"error": "Install Huashu Motion in Settings → Models → Skills, then choose a template."}, 400)
-                ids = {field["id"] for field in template["fields"]}
-                fields = {key: str(value)[:200] for key, value in dict(motion.get("fields") or {}).items() if key in ids}
-                prompt = str(b.get("prompt") or "").strip()
-                if not prompt and not any(str(v).strip() for v in fields.values()):
-                    return self._json({"error": "Describe the film or type its words first."}, 400)
-                seconds = float(motion.get("duration") or template.get("duration") or 8)
-                seconds = max(3.0, min(120.0, seconds))
-                s = {"id": sid, "name": b.get("name") or next_scene_name(proj), "prompt": prompt,
-                     "original_prompt": prompt, "refined_prompt": prompt, "generation_type": "video",
-                     "video_model": huashu_motion.ID,
-                     "motion": {"template": template["id"], "fields": fields,
-                                "duration": seconds if template.get("duration") is not None else None},
-                     "params": {"width": template["width"], "height": template["height"],
-                                "frames": int(round(seconds * FPS))},
-                     "character_ids": [], "character_reference_ids": None, "reference_media_ids": [],
-                     "chain": False, "source_media_id": None, "status": "idle", "error": None,
-                     "media": None, "mediaId": None, "clipId": None, "first_frame": None, "last_frame": None}
+                try:
+                    s = new_motion_scene(proj, b.get("prompt"), b.get("motion"), b.get("name"), sid)
+                except ValueError as exc:
+                    return self._json({"error": str(exc)}, 400)
                 with lock:
                     latest = load_project()
                     latest["scenes"].append(s)
