@@ -13,7 +13,8 @@ AGENT_GUIDE=('Connect the OpenMagia stdio MCP server and keep the editor running
  'Use a new request_id for each edit; retry the same request_id only for the identical edit. '
  'Preserve existing nested color/input LUT settings when changing a grade. Reinspect and prepare a new proposal if the revision changes. Original media is not modified; timeline Undo is available. '
  'You can also use ask_magia and apply_magia_suggestion to create changes with reset controls in Magia. '
- 'For motion graphics, call list_motion_templates, then propose_motion_film, and apply it with apply_inspector_edit after the user confirms.')
+ 'For motion graphics, call list_motion_templates, then propose_motion_film, and apply it with apply_inspector_edit after the user confirms. A storyboard can use Huashu Motion too: draft_storyboard with engine huashu-motion, approve the scene text, then produce. '
+ 'To start a new project, call create_project (confirm with the user first); import_media brings screenshots and other files into Media. A stale suggestion is refreshed automatically on apply when it still does the same thing; otherwise use refresh_magia_suggestion, and dismiss_magia_suggestion for ones you will not use.')
 
 
 def setup(app):

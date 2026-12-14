@@ -11,11 +11,31 @@ import nle
 from color_luts import parse_cube
 
 
+# Proposals these tools prepare can be prepared again against a newer revision:
+# Magia uses that to apply a sibling suggestion after another one changed the
+# project, and refresh_magia_suggestion exposes it to agents.
+REPLAYABLE=('production-propose','motion-propose','caption-propose','inspector-propose','generation-propose','place-media-propose','close-gaps')
+
+
 def handle(handler, app, action, body):
     host=handler.headers.get('Host','').split(':')[0]
     origin=handler.headers.get('Origin')
     if host not in ('127.0.0.1','localhost','[::1]') or (origin and urllib.parse.urlparse(origin).netloc != handler.headers.get('Host')):
         raise ValueError('Editor tools accept only same-origin local requests')
+    result=_handle(handler,app,action,body)
+    if action in REPLAYABLE and isinstance(result,dict) and isinstance(result.get('proposal'),dict):
+        import magia_chat
+        magia_chat.remember_replay(result['proposal'].get('id'),action,body)
+    return result
+
+
+def _handle(handler, app, action, body):
+    if action in ('project-list','project-create','project-open'):
+        import project_tools
+        return project_tools.handle(app,action,body)
+    if action=='media-import':
+        import project_tools
+        return project_tools.import_media(app,body)
     if action=='place-media-propose':
         import timeline_arrange
         with app.lock:
@@ -72,7 +92,7 @@ def handle(handler, app, action, body):
             if run.returncode or not run.stdout.strip():raise ValueError('The existing model did not respond')
             return {'ok':True,'message':'Model connection works.'}
         return {'model':magia_connection.public(),'mcp':agent_connections.setup(app)}
-    if action in ('chat','chat-edits','chat-apply','chat-reset'):
+    if action in ('chat','chat-edits','chat-apply','chat-reset','chat-refresh','chat-dismiss','chat-pending'):
         import magia_chat
         return magia_chat.handle(app,action,body)
     if action=='job':

@@ -199,6 +199,33 @@ def store_candidate(project,candidate,summary,label,direction='',scope='selected
     DRAFTS[token]={'production_action':copy.deepcopy(production_action),'media_transcripts':{m['id']:copy.deepcopy(m.get('transcript')) for m in candidate.get('media',[]) if any(old['id']==m['id'] and old.get('transcript')!=m.get('transcript') for old in project.get('media',[]))},'project':project['slug'],'revision':rev,'media_names':{m['id']:m.get('name') for m in candidate.get('media',[]) if any(old['id']==m['id'] and old.get('name')!=m.get('name') for old in project.get('media',[]))},'project_settings':{key:candidate[key] for key in ('subtitle_burn_in','captionTracks','captionStyle','productionBoard','productionRequests','characters','canvas') if key in candidate},'after_tracks':copy.deepcopy(candidate['tracks']),'timelineMagia':copy.deepcopy(candidate.get('timelineMagia')),'public':public,'tasks':tasks or [],'created':time.time()}
     return public
 
+def remember_replay(identifier,action,body):
+    """Keep how a proposal was prepared so it can be prepared again on a newer revision."""
+    if identifier in DRAFTS:DRAFTS[identifier]['replay']={'action':action,'body':{k:copy.deepcopy(v) for k,v in body.items() if k!='revision'}}
+
+
+def replay(app,identifier,project):
+    """Prepare a suggestion again on the current revision. Returns the new public proposal."""
+    draft=DRAFTS.get(identifier)
+    if not draft or draft['project']!=project['slug']:raise ValueError('This suggestion expired or was dismissed. Prepare it again.')
+    spec=draft.get('replay')
+    if not spec:raise ValueError('The timeline changed (current revision '+editor_service.revision(project)+'). Ask Magia to refresh this suggestion, or prepare it again with that revision.')
+    import editor_routes
+    from types import SimpleNamespace
+    try:result=editor_routes._handle(SimpleNamespace(headers={'Host':f'127.0.0.1:{getattr(app,"PORT",8730)}'}),app,spec['action'],{**copy.deepcopy(spec['body']),'revision':editor_service.revision(project)})
+    except ValueError as error:raise ValueError('The project changed and this suggestion no longer fits: '+str(error)) from None
+    fresh=result.get('proposal') if isinstance(result,dict) else None
+    if not fresh or fresh.get('id') not in DRAFTS:raise ValueError('This suggestion could not be prepared again. Prepare it again.')
+    DRAFTS[fresh['id']]['replay']=copy.deepcopy(spec)
+    return fresh
+
+
+def pending(project):
+    return [{'id':key,'label':d['public']['label'],'target':d['public']['target'],'summary':d['public']['summary'],'revision':d['revision'],
+             'stale':d['revision']!=editor_service.revision(project),'refreshable':bool(d.get('replay')),'created':d['created']}
+            for key,d in DRAFTS.items() if d['project']==project['slug'] and time.time()-d['created']<=3600]
+
+
 def handle(app,action,body):
     if action=='chat':
         message=str(body.get('message') or '').strip()
@@ -329,13 +356,30 @@ def handle(app,action,body):
         project=app.load_project()
         if body.get('project')!=project['slug']:raise ValueError('The active project changed. Open Magia again.')
         if action=='chat-edits':return {'edits':[public_record(r) for r in project.get('magiaChatEdits',[]) if r['status']=='active' and (not body.get('workspace') or r.get('workspace','timeline')==body['workspace'])],'local_available':getattr(app,'magia_model_available',app.formatter_available)()}
+        if action=='chat-pending':return {'suggestions':pending(project),'revision':editor_service.revision(project)}
+        if action=='chat-dismiss':
+            ids=[key for key,d in DRAFTS.items() if d['project']==project['slug'] and (body.get('all') or key==body.get('id'))]
+            if not ids and not body.get('all'):raise ValueError('That suggestion was already applied, dismissed or expired.')
+            for key in ids:DRAFTS.pop(key,None)
+            return {'dismissed':ids}
+        if action=='chat-refresh':
+            identifier=str(body.get('id') or '')
+            fresh=replay(app,identifier,project);DRAFTS.pop(identifier,None)
+            return {'proposal':fresh,'replaces':identifier,'revision':editor_service.revision(project)}
         if action=='chat-apply':
             identifier=str(body.get('id') or '')
             existing=next((r for r in project.get('magiaChatEdits',[]) if r['id']==identifier),None)
             if existing:return {'edit':public_record(existing)}
             draft=DRAFTS.get(identifier)
-            if not draft or draft['project']!=project['slug']:raise ValueError('This suggestion expired. Ask Magia to prepare it again.')
-            if draft['revision']!=editor_service.revision(project):raise ValueError('The timeline changed. Ask Magia to refresh this suggestion before applying it.')
+            if not draft or draft['project']!=project['slug']:raise ValueError('This suggestion expired or was dismissed. Ask Magia to prepare it again.')
+            rebased=False
+            if draft['revision']!=editor_service.revision(project):
+                # A sibling suggestion changed the project. Prepare this one again on the
+                # new revision; apply it only if it still does exactly what was reviewed.
+                fresh=replay(app,identifier,project)
+                if fresh['label']!=draft['public']['label'] or fresh['summary']!=draft['public']['summary']:
+                    raise ValueError('The project changed, so this suggestion now does something different. Review the refreshed suggestion '+fresh['id']+' (current revision '+editor_service.revision(project)+') and apply that one instead.')
+                moved=DRAFTS.pop(fresh['id']);moved['public']['id']=identifier;DRAFTS[identifier]=moved;draft=moved;rebased=True
             if len([r for r in project.get('magiaChatEdits',[]) if r.get('status')=='active'])>=100:raise ValueError('Reset an earlier Magia edit before adding more.')
             candidate=copy.deepcopy(project);candidate['tracks']=copy.deepcopy(draft['after_tracks']);candidate.update(copy.deepcopy(draft.get('project_settings',{})))
             for media in candidate.get('media',[]):
@@ -374,7 +418,8 @@ def handle(app,action,body):
             if draft.get('production_action'):
                 import production_service
                 production_service.launch(app,project['slug'],draft['production_action'])
-            return {'edit':public_record(record)}
+            DRAFTS.pop(identifier,None)
+            return {'edit':public_record(record),'rebased':rebased,'revision':editor_service.revision(candidate)}
         if action=='chat-reset':
             candidate=copy.deepcopy(project);records=candidate.get('magiaChatEdits',[])
             targets=[r for r in records if r['status']=='active' and (body.get('all') or r['id']==body.get('id')) and (not body.get('workspace') or r.get('workspace','timeline')==body['workspace'])]
