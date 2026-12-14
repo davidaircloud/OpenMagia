@@ -150,13 +150,27 @@ def edit(app,project,body):
             c.update(name=name,description=description,shot_ids=ids);c.pop('character_id',None);c.pop('reference_media_ids',None)
         summary=[{'clip':c['name'],'changes':['Remove character from storyboard' if action=='remove-character' else 'Revise character and regenerate its reference']}]
     elif action=='configure':
-        style=body.get('video_style')
-        if style not in ('original','realistic','sketch'):raise ValueError('Choose realistic or sketch video style')
-        board['video_style']=style
-        for s in board['scenes']:s['video_style']=style;s['approved_hash']=None
-        summary=[{'clip':'Final video style','changes':[style.title()+' moving video','Preview treatment is set separately; review scenes again']}]
+        # Style and engine are how the approved scenes are rendered, not what they
+        # say, so approvals stay (they cover prompt, length and caption).
+        style=body.get('video_style');engine=body.get('engine')
+        if style is None and engine is None:raise ValueError('Choose a final video style or a video engine')
+        if style is not None:
+            if style not in ('original','realistic','sketch'):raise ValueError('Choose original, realistic or sketch video style')
+            board['video_style']=style
+            for s in board['scenes']:s['video_style']=style
+            summary.append({'clip':'Final video style',
+                            'changes':[{'original':'Each scene keeps the look its own description asks for','realistic':'Photorealistic moving video','sketch':'Animated pencil sketch'}[style],
+                                       'Scene approvals stay; preview treatment is set separately']})
+        if engine is not None:
+            engine=production.engine_id(engine)
+            production.require_engine(app,engine)
+            board['engine']=engine
+            if engine==production.MOTION:
+                import motion_tools
+                for s in board['scenes']:s.setdefault('motion',{'template':motion_tools.pick_template(s.get('prompt'))})
+            summary.append({'clip':'Video engine','changes':[production.engine_label(engine)+' makes the scene videos','Scene approvals stay']})
     else:raise ValueError('Unknown character action')
-    return production.store(app,project,candidate,'Storyboard characters' if action!='configure' else 'Final video style',summary)
+    return production.store(app,project,candidate,'Storyboard characters' if action!='configure' else 'Storyboard video settings',summary)
 
 def attach(board,character):
     for shot in board['scenes']:

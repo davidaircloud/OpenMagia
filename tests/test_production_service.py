@@ -194,10 +194,80 @@ class Production(unittest.TestCase):
         r=production.prepare(self.app,self.p,{'action':'approve'});self.apply(r['proposal']);r=production.prepare(self.app,self.p,{'action':'produce'});self.apply(r['proposal']);request=self.p['productionRequests'][-1];production.dispatch(self.app,'test',{'request_id':request['id']})
         for scene in self.p['scenes'][-2:]:
             self.assertIsNone(scene['source_media_id']);self.assertTrue(scene['reference_media_ids']);self.assertIn('scene and project visual style',scene['prompt']);self.assertNotIn('Photorealistic live-action',scene['prompt'])
-    def test_final_style_change_requires_review_again(self):
+    def test_final_style_change_keeps_scene_approvals(self):
         self.plan();r=production.prepare(self.app,self.p,{'action':'approve','text_only':True});self.apply(r['proposal']);r=production.prepare(self.app,self.p,{'action':'configure','video_style':'sketch'});self.apply(r['proposal'])
-        self.assertTrue(all(s['video_style']=='sketch' and not s['approved_hash'] for s in self.p['productionBoard']['scenes']))
+        self.assertTrue(all(s['video_style']=='sketch' and production.approved(s) for s in self.p['productionBoard']['scenes']))
+        production.prepare(self.app,self.p,{'action':'produce'})
+        r=production.prepare(self.app,self.p,{'action':'revise','shot_ids':[self.p['productionBoard']['scenes'][0]['id']],'fields':{'prompt':'Something else'}});self.apply(r['proposal'])
         with self.assertRaisesRegex(ValueError,'approve'):production.prepare(self.app,self.p,{'action':'produce'})
+
+    def test_approvals_made_before_the_hash_change_still_count(self):
+        self.plan()
+        for shot in self.p['productionBoard']['scenes']:shot['approved_hash']=production.legacy_shot_hash(shot)
+        self.assertTrue(all(production.view(self.app,self.p)['board']['scenes'][i]['approved'] for i in range(2)))
+
+    def test_sibling_suggestions_on_one_revision_all_apply(self):
+        self.plan();shots=self.p['productionBoard']['scenes']
+        first=production.prepare(self.app,self.p,{'action':'approve','shot_ids':[shots[0]['id']],'text_only':True})['proposal']
+        second=production.prepare(self.app,self.p,{'action':'approve','shot_ids':[shots[1]['id']],'text_only':True})['proposal']
+        for proposal in (first,second):magia_chat.remember_replay(proposal['id'],'production-propose',{'project':'test','action':'approve','shot_ids':[shots[(proposal is second)]['id']],'text_only':True})
+        self.apply(first);result=self.apply(second)
+        self.assertTrue(result['rebased']);self.assertTrue(all(production.approved(s) for s in self.p['productionBoard']['scenes']))
+
+    def test_stale_suggestion_without_replay_names_the_current_revision(self):
+        self.plan();shots=self.p['productionBoard']['scenes']
+        first=production.prepare(self.app,self.p,{'action':'approve','shot_ids':[shots[0]['id']],'text_only':True})['proposal']
+        second=production.prepare(self.app,self.p,{'action':'approve','shot_ids':[shots[1]['id']],'text_only':True})['proposal']
+        self.apply(first)
+        with self.assertRaisesRegex(ValueError,'current revision '+editor_service.revision(self.p)):self.apply(second)
+        listed=magia_chat.handle(self.app,'chat-pending',{'project':'test'})['suggestions']
+        self.assertEqual([(row['id'],row['stale']) for row in listed],[(second['id'],True)])
+        self.assertEqual(magia_chat.handle(self.app,'chat-dismiss',{'project':'test','id':second['id']})['dismissed'],[second['id']])
+        with self.assertRaisesRegex(ValueError,'dismissed'):self.apply(second)
+
+    def test_changed_sibling_is_refreshed_for_review_not_applied(self):
+        self.plan()
+        first=production.prepare(self.app,self.p,{'action':'add-scene','prompt':'A fox'})['proposal']
+        second=production.prepare(self.app,self.p,{'action':'add-scene','prompt':'An owl'})['proposal']
+        magia_chat.remember_replay(second['id'],'production-propose',{'project':'test','action':'add-scene','prompt':'An owl'})
+        self.apply(first)
+        with self.assertRaisesRegex(ValueError,'refreshed suggestion'):self.apply(second)
+        self.assertEqual(len(self.p['productionBoard']['scenes']),3)
+
+    def motion_app(self):
+        import huashu_motion
+        templates=[{'id':key,'name':key,'width':1920,'height':1080,'duration':None,'fields':[{'id':'title'}]} for key in ('kinetic-type','whiteboard','kurzgesagt','blank')]
+        self.enqueued=[]
+        patcher=patch.object(huashu_motion,'templates',return_value=templates);patcher.start();self.addCleanup(patcher.stop)
+        self.app.motion_engine_state=lambda:{'ready':True};self.app.huashu_motion=huashu_motion;self.app.FPS=24
+        self.app.new_motion_scene=server.new_motion_scene;self.app.enqueue_motion=lambda sid,slug:self.enqueued.append(sid)
+
+    def test_motion_storyboard_keeps_scene_budget_and_needs_no_previews(self):
+        self.motion_app()
+        r=production.draft(self.app,self.p,'Promo for OpenMagia, 24 seconds, 3 scenes',{'engine':'huashu-motion'});self.apply(r['proposal'])
+        board=self.p['productionBoard'];self.assertEqual(board['engine'],'huashu-motion')
+        self.assertEqual([s['seconds'] for s in board['scenes']],[8,8,8])
+        self.assertTrue(all(s['motion']['template'] in ('kinetic-type','whiteboard','kurzgesagt','blank') for s in board['scenes']))
+        with self.assertRaisesRegex(ValueError,'no image previews'):production.prepare(self.app,self.p,{'action':'previews'})
+        r=production.prepare(self.app,self.p,{'action':'approve'});self.apply(r['proposal'])
+        r=production.prepare(self.app,self.p,{'action':'produce'});self.assertIn('Huashu Motion',r['proposal']['summary'][0]['changes'][0]);self.apply(r['proposal'])
+        production.dispatch(self.app,'test',{'request_id':self.p['productionRequests'][-1]['id']})
+        films=[s for s in self.p['scenes'] if s.get('video_model')=='huashu-motion']
+        self.assertEqual(len(films),3);self.assertEqual(self.enqueued,[s['id'] for s in films])
+        self.assertTrue(all(s['production_candidate'] and s['production']['shot_id'] for s in films))
+        self.assertEqual([s['video_scene_id'] for s in self.p['productionBoard']['scenes']],[s['id'] for s in films])
+        self.assertEqual(self.queue,[])
+
+    def test_switching_a_board_to_motion_keeps_approvals(self):
+        self.motion_app();self.plan()
+        r=production.prepare(self.app,self.p,{'action':'approve','text_only':True});self.apply(r['proposal'])
+        r=production.prepare(self.app,self.p,{'action':'configure','engine':'huashu-motion'});self.apply(r['proposal'])
+        self.assertTrue(all(production.approved(s) and s['motion'] for s in self.p['productionBoard']['scenes']))
+
+    def test_planner_honours_a_scene_count(self):
+        result=server.make_magia_storyboard({'idea':'A fox crosses a river','duration_seconds':24,'scene_count':3},self.p,False)
+        self.assertEqual([s['duration_seconds'] for s in result['scenes']],[8,8,8])
+        with self.assertRaisesRegex(ValueError,'at most 30 seconds'):server.make_magia_storyboard({'idea':'x','duration_seconds':40,'scene_count':2},self.p,False)
 
     def test_suggesting_existing_cast_explains_no_new_characters(self):
         import production_cast

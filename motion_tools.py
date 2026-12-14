@@ -96,6 +96,68 @@ def dispatch(app, slug, spec):
     app.enqueue_motion(scene["id"], slug)
 
 
+def owns_board(app, slug, spec):
+    project = app.load_project_slug(slug)
+    return any(r.get("id") == spec.get("request_id") and r.get("action") == "produce" and r.get("engine") == "huashu-motion"
+               for r in project.get("productionRequests", []))
+
+
+def dispatch_board(app, slug, spec):
+    """A storyboard on the Huashu Motion engine: one film per approved scene, as candidate takes."""
+    import production_service
+    with app.lock:
+        project = app.load_project_slug(slug)
+        request = next((r for r in project.get("productionRequests", []) if r["id"] == spec["request_id"]), None)
+        if not request or request.get("status") not in ("approved", "dispatching"):
+            return
+        board = project.get("productionBoard") or {}
+        if production_service.digest(board) != request.get("board_hash"):
+            request.update(status="failed", error="Storyboard changed before dispatch. Prepare a new request.")
+            app.save_project(project)
+            return
+        request.update(status="queued", scene_ids=[])
+        films = []
+        for shot in request["shots"]:
+            sid = "prod-" + production_service.digest([request["id"], shot["id"]])[:16]
+            request["scene_ids"].append(sid)
+            if any(s["id"] == sid for s in project.get("scenes", [])):
+                continue
+            override = shot.get("render_override") or {}
+            prompt = str(override.get("prompt") or shot.get("prompt") or "")
+            if shot.get("caption"):
+                prompt += " On-screen line: " + str(shot["caption"])
+            motion = {"template": (shot.get("motion") or {}).get("template") or pick_template(prompt),
+                      "fields": (shot.get("motion") or {}).get("fields") or {},
+                      "duration": override.get("seconds") or shot.get("seconds")}
+            scene = app.new_motion_scene(project, prompt, motion, shot.get("name"), sid)
+            scene.update(production={"request_id": request["id"], "board_id": request.get("board_id"),
+                                     "shot_id": shot["id"], "role": "video"},
+                         production_candidate=True)
+            project.setdefault("scenes", []).append(scene)
+            project.setdefault("order", []).append(sid)
+            films.append(sid)
+            for current in board.get("scenes", []):
+                if current["id"] == shot["id"]:
+                    current["video_scene_id"] = sid
+        music = None
+        if request.get("include_music"):
+            music = "prod-" + production_service.digest([request["id"], "music"])[:16]
+            if not any(s["id"] == music for s in project["scenes"]):
+                project["scenes"].append(production_service.new_scene(
+                    app, project, music, request.get("music_brief") or "Instrumental cinematic underscore", "music",
+                    {"request_id": request["id"], "board_id": board.get("id"), "role": "music"}))
+                project["order"].append(music)
+            request["scene_ids"].append(music)
+        app.save_project(project)
+    for sid in films:
+        app.enqueue_motion(sid, slug)
+    if music:
+        with app.job_lock:
+            if music != app.active_job and music not in app.queue:
+                app.queue.append(music)
+        app.pump_queue(app.load_project_slug(slug))
+
+
 def chat(app, project, message, body):
     """Magia: "make a motion film about …" becomes a reviewable proposal."""
     if body.get("workspace") == "storyboard" or not TRIGGER.search(message or ""):

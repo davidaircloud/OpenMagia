@@ -2084,11 +2084,13 @@ def run_motion_job(scene_id, slug):
                 media["thumb"] = thumb
             scene["motion"] = {**(scene.get("motion") or {}), "values": values, "folder": str(work.relative_to(pdir))}
             scene.update(status="ready", error=None, first_frame=first, last_frame=last, mediaId=media["id"])
-            clip = {"id": uuid.uuid4().hex[:10], "mediaId": media["id"], "start": timeline_end(project, BASE_TRACK),
-                    "in": 0.0, "out": info["duration"], "zoom": 1.0, "transition": {"type": "cut", "dur": 0.0},
-                    "muted": False, "detached": False, "sceneId": scene_id}
-            base_track(project)["clips"].append(clip)
-            scene["clipId"] = clip["id"]
+            if not scene.get("production_candidate"):
+                # Storyboard takes wait for review; "Use these takes" places them.
+                clip = {"id": uuid.uuid4().hex[:10], "mediaId": media["id"], "start": timeline_end(project, BASE_TRACK),
+                        "in": 0.0, "out": info["duration"], "zoom": 1.0, "transition": {"type": "cut", "dur": 0.0},
+                        "muted": False, "detached": False, "sceneId": scene_id}
+                base_track(project)["clips"].append(clip)
+                scene["clipId"] = clip["id"]
             scene["media"] = media_url(media)
             save_project(project)
     except Exception as exc:
@@ -3061,14 +3063,27 @@ def make_magia_storyboard(payload, project, use_model=True):
     block_seconds = 5 if payload.get("optimize_five_seconds") else 15
     total_frames = max(8, round(seconds * FPS))
     block_frames = block_seconds * FPS
-    part_count = (total_frames + block_frames - 1) // block_frames
-    if part_count < 2:
-        raise ValueError(f"Increase the duration to at least {block_seconds + 1} seconds to create a storyboard.")
-    if part_count > 24:
-        limit = 24 * block_seconds
-        raise ValueError(f"This mode supports up to 24 scenes ({limit} seconds with the selected scene length).")
-    durations = [block_frames] * (part_count - 1)
-    durations.append(total_frames - block_frames * (part_count - 1))
+    requested_count = int(payload.get("scene_count") or 0)
+    if requested_count:
+        # A scene budget the person asked for wins over the default block length.
+        if not 1 <= requested_count <= 24:
+            raise ValueError("A storyboard can have 1 to 24 scenes.")
+        part_count = requested_count
+        if total_frames / part_count > 15 * FPS:
+            raise ValueError(f"{part_count} scenes can cover at most {part_count * 15} seconds; add scenes or shorten the film.")
+        if total_frames / part_count < FPS:
+            raise ValueError("Give each scene at least one second.")
+        durations = [total_frames // part_count] * part_count
+        durations[-1] += total_frames - sum(durations)
+    else:
+        part_count = (total_frames + block_frames - 1) // block_frames
+        if part_count < 2:
+            raise ValueError(f"Increase the duration to at least {block_seconds + 1} seconds to create a storyboard.")
+        if part_count > 24:
+            limit = 24 * block_seconds
+            raise ValueError(f"This mode supports up to 24 scenes ({limit} seconds with the selected scene length).")
+        durations = [block_frames] * (part_count - 1)
+        durations.append(total_frames - block_frames * (part_count - 1))
     context = dict(payload.get("context") or {})
     character_ids = list(context.get("character_ids") or [])
     character_names = [str(item.get("name") or "") for item in project.get("characters", []) if item.get("id") in character_ids]
@@ -3088,7 +3103,44 @@ def make_magia_storyboard(payload, project, use_model=True):
     if detected_style and not selected_skill_id:
         project_style = (style + " " + detected_style).strip() if style and detected_style.lower() not in style.lower() else detected_style
     split_prompts, used_ai = [], False
-    if use_model and magia_model_available():
+    motion_board = payload.get("engine") == huashu_motion.ID
+    if use_model and magia_model_available() and motion_board:
+        exact_seconds = [round(value / FPS, 3) for value in durations]
+        instruction = (
+            "Plan a short motion-graphics film made only from animated templates: kinetic typography, title cards, "
+            "short lists, numbers and simple whiteboard or flat explainer diagrams. There are no people, actors, "
+            "cameras, locations or live action, so never describe any. Return JSON only as "
+            f"{{\"scenes\":[exactly {part_count} strings]}}. Scene durations in order are {exact_seconds} seconds. "
+            "Each string says what the scene is for and gives the exact short words that appear on screen "
+            "(a headline of at most six words, then at most three short supporting lines). Open with a hook, "
+            "build the point scene by scene, and end with a clear closing line. Write in the idea's language.\n"
+            f"PROJECT STYLE: {project_style or 'none supplied'}\nIDEA:\n{idea[:16000]}"
+        )
+        cmd = [FORMATTER_BIN, "-m", FORMATTER_MODEL, "-p", instruction, "-n", "3000", "--temp", "0.25", "--seed", "0",
+               "--no-display-prompt", "--log-disable", "--single-turn", "--simple-io"]
+        try:
+            run = run_magia_model(cmd, timeout=60)
+            data = _last_json_object(re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", run.stdout))
+            candidate = data.get("scenes") if isinstance(data, dict) else None
+            if isinstance(candidate, list):
+                candidate = [" ".join(str(v) for v in item.values()) if isinstance(item, dict) else str(item)
+                             for item in candidate]
+                candidate = [item.strip() for item in candidate if item.strip()]
+            if isinstance(candidate, list) and len(candidate) >= part_count:
+                # Fold surplus beats into the scene budget rather than adding scenes.
+                split_prompts = [" ".join(candidate[(index * len(candidate)) // part_count:
+                                                    ((index + 1) * len(candidate)) // part_count])
+                                 for index in range(part_count)]
+                used_ai = run.returncode == 0
+        except (OSError, subprocess.TimeoutExpired, ValueError, json.JSONDecodeError):
+            pass
+    if motion_board and not split_prompts:
+        split_prompts = [
+            ("Opening title card that hooks the viewer. " if index == 0 else
+             "Closing card with the main takeaway and a call to action. " if index == part_count - 1 and part_count > 1 else
+             f"Key point {index} as short animated words. ") + "Topic: " + idea[:1500]
+            for index in range(part_count)]
+    if use_model and magia_model_available() and not motion_board:
         exact_seconds = [round(value / FPS, 3) for value in durations]
         instruction = (
             "Act as a creative storyboard writer. Expand one idea into a complete chronological MiniMax H3 story while preserving its subjects, relationships, setting, style, emotional intent, and promised outcome. Return JSON only as "
@@ -6028,7 +6080,7 @@ def recover_queue(project):
             # A snapshot from before this lock can resurrect a finished sheet.
             latest = load_project_slug(project["slug"])
             for scene in latest.get("scenes", []):
-                if scene.get('production') and scene.get('status')=='running':
+                if scene.get('production') and scene.get('status')=='running' and not is_motion_scene(scene):
                     scene.update(status='error',error='Generation was interrupted. Review the candidate and retry explicitly.')
                     for media in latest.get('media',[]):
                         if media.get('scene_id')==scene['id']:media.update(status='error',error=scene['error'])

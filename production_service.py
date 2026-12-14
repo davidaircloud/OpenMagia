@@ -34,10 +34,26 @@ def preview_size(canvas):
     ratio=Fraction(canvas['width'],canvas['height']);a,b=ratio.numerator,ratio.denominator
     scale=max(1,round(512/max(a,b)/32));return a*32*scale,b*32*scale
 
-def shot_hash(shot):return digest(content(shot))
-def preview_hash(shot):return digest({k:v for k,v in content(shot).items() if k!='video_style'})
+def shot_hash(shot):return digest({k:v for k,v in content(shot).items() if k!='video_style'})
+def legacy_shot_hash(shot):return digest(content(shot))
+def approved(shot):return bool(shot.get('approved_hash')) and shot['approved_hash'] in (shot_hash(shot),legacy_shot_hash(shot))
+def preview_hash(shot):return shot_hash(shot)
+
+H3='h3';MOTION='huashu-motion'
+def engine_id(value):
+    text=str(value or '').strip().casefold()
+    if text in ('huashu-motion','huashu','motion','huashu motion','motion-graphics'):return MOTION
+    if text in ('h3','video','default','video-model'):return H3
+    raise ValueError('Choose the video engine: h3 (the installed video model) or huashu-motion (motion-graphics templates)')
+def board_engine(board):return (board or {}).get('engine') or H3
+def engine_label(engine):return 'Huashu Motion (motion-graphics templates)' if engine==MOTION else 'The installed video model'
+def motion_ready(app):
+    try:return bool(app.motion_engine_state()['ready'])
+    except AttributeError:return False
+def require_engine(app,engine):
+    if engine==MOTION and not motion_ready(app):raise ValueError('Huashu Motion is not installed. Install it in Settings → Models → Skills, or use the h3 video engine.')
 def preview_current(shot,preview):
-    return bool(preview and preview.get('status')=='ready' and shot.get('preview_hash') in (preview_hash(shot),shot_hash(shot)))
+    return bool(preview and preview.get('status')=='ready' and shot.get('preview_hash') in (preview_hash(shot),legacy_shot_hash(shot)))
 
 def tracks_hash(project):return digest({'tracks':project.get('tracks',[]),'captions':project.get('captionTracks',[])})
 
@@ -76,7 +92,9 @@ def capabilities(app):
     except Exception:music_ready=False
     if hasattr(app,'using_fastvideo') and app.using_fastvideo():
         native=bool(app.fast_video.state().get('ready'))
-    return {'images':images,'image_model':image,'video_ready':native,'music_ready':music_ready,'selected_image':selected,'resource_policy':'One image, video or music generation at a time; original takes remain available.'}
+    engines=[{'id':H3,'ready':native,'makes':'Moving video from a scene description: people, places, camera moves, any visual style. Needs approved scenes; image previews are optional.'},
+             {'id':MOTION,'ready':motion_ready(app),'makes':'Motion graphics from templates: animated words, title cards, short lists, numbers, whiteboard and flat explainer diagrams. No people, live action or camera moves; no image previews needed.'}]
+    return {'images':images,'image_model':image,'video_ready':native,'music_ready':music_ready,'selected_image':selected,'engines':engines,'resource_policy':'One image, video or music generation at a time (Huashu Motion films run on their own worker); original takes remain available.'}
 
 def view(app,project):
     board=copy.deepcopy(project.get('productionBoard'));scenes={s['id']:s for s in project.get('scenes',[])};media={m['id']:m for m in project.get('media',[])}
@@ -94,7 +112,7 @@ def view(app,project):
             shot['preview_url']=app.media_url(item) if item else None
             video=scenes.get(shot.get('video_scene_id'));video_media=media.get(video.get('mediaId')) if video else None
             shot['video_status']=video.get('status') if video else None;shot['video_error']=video.get('error') if video else None;shot['video_url']=app.media_url(video_media) if video_media else None
-            shot['approved']=shot.get('approved_hash')==shot_hash(shot)
+            shot['approved']=approved(shot)
     requests=[]
     for request in project.get('productionRequests',[]):
         item=copy.deepcopy(request);jobs=[scenes.get(i) for i in request.get('scene_ids',[])];jobs=[j for j in jobs if j]
@@ -106,7 +124,9 @@ def view(app,project):
         else:status=request.get('status','queued')
         item['status']=status;item['jobs']=[{'id':j['id'],'shot_id':j.get('production',{}).get('shot_id'),'name':j.get('name'),'status':j.get('status'),'error':j.get('error'),'media_id':j.get('mediaId'),'kind':j.get('generation_type'),'url':app.media_url(media[j['mediaId']]) if j.get('mediaId') in media else None} for j in jobs]
         requests.append(item)
-    return {'board':board,'requests':requests,'capabilities':capabilities(app),'revision':editor_service.revision(project)}
+    if board:board['engine']=board_engine(board)
+    return {'board':board,'requests':requests,'capabilities':capabilities(app),'revision':editor_service.revision(project),
+            'video_style_help':'video_style is the final look: original = each scene keeps the look its own description asks for; realistic = photorealistic; sketch = animated pencil sketch. A video_style passed to produce applies to that run only; configure saves it on the board. Huashu Motion boards always use the template look.'}
 
 def store(app,project,candidate,label,summary,spec=None):
     import magia_chat
@@ -123,9 +143,22 @@ def draft(app,project,message,body):
         if len(chosen or songs)==1:existing_music=(chosen or songs)[0]
         elif songs:raise ValueError('Select the song to use before planning its visuals')
     found=re.search(r'(\d+(?:\.\d+)?)\s*[-–]?\s*(?:seconds?|secs?|s\b)',message,re.I)
-    if found:seconds=float(found[1])
+    if body.get('seconds'):seconds=float(body['seconds'])
+    elif found:seconds=float(found[1])
     elif existing_music:seconds=min(120,max(6,speed_map.duration(existing_music)))
-    seconds=max(6,min(120,seconds));style='sketch' if re.search(r'sketch|drawn|storyboard style',message,re.I) else 'original'
+    words={'one':1,'two':2,'three':3,'four':4,'five':5,'six':6,'seven':7,'eight':8,'nine':9,'ten':10,'eleven':11,'twelve':12}
+    counted=re.search(r'\b(\d{1,2}|'+'|'.join(words)+r')\s+(?:scenes?|shots?|cards?|beats?)\b',message,re.I)
+    scene_count=int(body.get('scene_count') or 0) or (int(counted[1]) if counted and counted[1].isdigit() else words.get(counted[1].casefold(),0) if counted else 0)
+    import motion_tools
+    if body.get('engine'):engine=engine_id(body['engine'])
+    elif re.search(r'motion[- ]graphics?|huashu|kinetic|whiteboard|motion film|title cards?|explainer',message,re.I) and motion_ready(app):engine=MOTION
+    elif motion_ready(app) and not capabilities(app)['video_ready']:engine=MOTION
+    else:engine=H3
+    require_engine(app,engine)
+    if engine==MOTION and not scene_count:scene_count=max(1,min(24,round(seconds/8)))
+    if engine==MOTION:seconds=max(3*scene_count,min(120,seconds))
+    else:seconds=max(scene_count or 6,min(120,seconds))
+    style='sketch' if re.search(r'sketch|drawn|storyboard style',message,re.I) else 'original'
     creative_message=message
     if existing_music:
         import generation_context
@@ -135,7 +168,7 @@ def draft(app,project,message,body):
         if lyrics and not (saved.get('params') or {}).get('instrumental'):creative_message+=' Song lyrics as creative context (not a transcript): '+lyrics[:1600]
     filler={'create','plan','make','generate','a','an','the','me','my','please','second','seconds','sec','minute','minutes','video','film','story','storyboard','social','short','sketch','realistic','photorealistic','animated','with','and','some','captions','subtitles','music','ambient','soundtrack','style','in','long','for'}
     if not existing_music and not any(word not in filler for word in re.findall(r'[a-z]+',message.casefold())):return {'reply':'What should the video be about? You can also give a length, format and visual style, or I can use the project settings.','mode':'guided','suggestions':[{'label':'A quiet forest walk','message':'Plan a 20-second video about a quiet walk through a winter forest.'}]}
-    result=app.make_magia_storyboard({'idea':creative_message,'detect_style':False,'duration_seconds':seconds,'optimize_five_seconds':True,'context':body.get('context') or {},'style':(project.get('style_profile') or {}).get('prompt','')},project,True)
+    result=app.make_magia_storyboard({'idea':creative_message,'detect_style':False,'duration_seconds':seconds,'optimize_five_seconds':True,'scene_count':scene_count,'engine':engine,'context':body.get('context') or {},'style':(project.get('style_profile') or {}).get('prompt','')},project,True)
     shots=[]
     for i,item in enumerate(result['scenes']):
         caption=str(item.get('caption') or '')
@@ -147,15 +180,21 @@ def draft(app,project,message,body):
         import caption_copy
         for shot,text in zip(shots,caption_copy.suggest(app,[message+' Scene '+str(i+1)+' of '+str(len(shots))+'. '+s['prompt'][:600] for i,s in enumerate(shots)])):shot['caption']=text
     final_style='sketch' if re.search(r'(?:sketch|hand.drawn|drawn|animated sketch).*(?:video|film)|(?:video|film).*?(?:sketch|hand.drawn)',message,re.I) else 'realistic' if re.search(r'photoreal|live.action|realistic video',message,re.I) else 'original'
+    if engine==MOTION:
+        final_style='original'
+        for shot in shots:shot['motion']={'template':motion_tools.pick_template(shot['prompt']+' '+message)}
     for shot in shots:shot['video_style']=final_style
-    candidate=copy.deepcopy(project);candidate['productionBoard']={'id':uuid.uuid4().hex[:12],'idea':message,'canvas':storyboard_canvas(project,message),'aspect_source':'chat' if re.search(r'\b(?:16\s*:\s*9|9\s*:\s*16|1\s*:\s*1|4\s*:\s*3|vertical|portrait|landscape|square)\b',message,re.I) else 'project','preview_style':style,'video_style':final_style,'cast':[],'scenes':shots,'existing_music_clip_id':existing_music['id'] if existing_music else None,'music_brief':('Instrumental film underscore. '+message)[:1800] if not existing_music and re.search(r'music|soundtrack|score',message,re.I) else ''}
+    candidate=copy.deepcopy(project);candidate['productionBoard']={'id':uuid.uuid4().hex[:12],'idea':message,'engine':engine,'canvas':storyboard_canvas(project,message),'aspect_source':'chat' if re.search(r'\b(?:16\s*:\s*9|9\s*:\s*16|1\s*:\s*1|4\s*:\s*3|vertical|portrait|landscape|square)\b',message,re.I) else 'project','preview_style':style,'video_style':final_style,'cast':[],'scenes':shots,'existing_music_clip_id':existing_music['id'] if existing_music else None,'music_brief':('Instrumental film underscore. '+message)[:1800] if not existing_music and re.search(r'music|soundtrack|score',message,re.I) else ''}
     if re.search(r'\b(?:16\s*:\s*9|9\s*:\s*16|1\s*:\s*1|4\s*:\s*3|vertical|portrait|landscape|square)\b',message,re.I):candidate['canvas']=copy.deepcopy(candidate['productionBoard']['canvas'])
+    if engine==MOTION:
+        return {'reply':'Here is the motion-graphics plan for Huashu Motion. Apply it, read each scene, approve the scene text, then produce. These scenes need no image previews.','mode':'guided','suggestions':[{'label':'Approve all scenes','message':'Approve the text of every scene.'}],**store(app,project,candidate,'Create motion storyboard',[{'clip':s['name'],'changes':[format(float(s['seconds']),'g')+' seconds · Huashu Motion '+s['motion']['template']+' template',s['prompt'][:200]]} for s in shots])}
     return {'reply':'Here is the scene plan. Apply it to review the storyboard, then generate image previews with an installed image model. Approve each scene before video production.','mode':'guided','suggestions':[{'label':'Generate previews','message':'Generate storyboard image previews.'}],**store(app,project,candidate,'Create visual storyboard',[{'clip':s['name'],'changes':[str(s['seconds'])+' seconds',s['prompt'][:200]]} for s in shots])}
 
 def prepare(app,project,body):
     board=project.get('productionBoard');action=body.get('action');candidate=copy.deepcopy(project)
     if not board:raise ValueError('Create and apply a visual storyboard first')
-    if body.get('revision') and body['revision']!=editor_service.revision(project):raise ValueError('The storyboard changed. Inspect it again.')
+    if body.get('revision') and body['revision']!=editor_service.revision(project):raise ValueError('The storyboard changed. The current revision is '+editor_service.revision(project)+'; prepare this change again with it.')
+    motion_board=board_engine(board)==MOTION
     if action in ('configure','suggest-characters','add-character','approve-character','remove-character','revise-character','assign-character'):
         import production_cast
         return production_cast.edit(app,project,body)
@@ -179,12 +218,20 @@ def prepare(app,project,body):
         previous=scenes[-1] if scenes else None
         continuation=bool(body.get('continue_previous')) and previous is not None
         scenes.append({'id':uuid.uuid4().hex[:12],'name':f'Scene {number}','prompt':prompt or 'Describe the action and setting.','continue_previous':continuation,'character_ids':copy.deepcopy(previous.get('character_ids',[])) if continuation else [],'character_reference_ids':copy.deepcopy(previous.get('character_reference_ids',{})) if continuation else {},'reference_media_ids':copy.deepcopy(previous.get('reference_media_ids',[])) if continuation else [],'seconds':5.,'caption':'','preview_style':board.get('preview_style','sketch'),'video_style':board.get('video_style') or 'original','approved_hash':None})
+        if motion_board:
+            import motion_tools
+            scenes[-1]['motion']={'template':motion_tools.pick_template(scenes[-1]['prompt'])}
         return store(app,project,candidate,'Add storyboard scene',[{'clip':f'Scene {number}','changes':['Add a scene for review']}])
     ids=body.get('shot_ids') or [s['id'] for s in board['scenes']];shots=[s for s in board['scenes'] if s['id'] in ids]
     if set(ids)-{s['id'] for s in board['scenes']}:raise ValueError('A storyboard scene no longer exists')
     if action=='revise':
         patch=body.get('fields') or {}
-        if set(patch)-{'prompt','caption','seconds','preview_style','caption_style','reference_media_ids'}:raise ValueError('Unknown storyboard setting')
+        if set(patch)-{'prompt','caption','seconds','preview_style','caption_style','reference_media_ids','motion_template'}:raise ValueError('Unknown storyboard setting')
+        if 'motion_template' in patch:
+            template=patch.pop('motion_template')
+            if not motion_ready(app) or template not in {t['id'] for t in app.huashu_motion.templates()}:raise ValueError('Choose a Huashu Motion template from list_motion_templates')
+            for shot in candidate['productionBoard']['scenes']:
+                if shot['id'] in ids:shot['motion']={**(shot.get('motion') or {}),'template':template}
         if 'reference_media_ids' in patch:
             refs=patch['reference_media_ids']
             allowed={m['id'] for m in project['media'] if m.get('kind') in ('image','video','audio') and m.get('status','ready')=='ready'}
@@ -202,21 +249,24 @@ def prepare(app,project,body):
         for shot in candidate['productionBoard']['scenes']:
             if shot['id'] not in ids:continue
             preview=scene_lookup.get(shot.get('preview_scene_id'))
-            if not body.get('text_only') and not preview_current(shot,preview):raise ValueError('Generate a current image preview before approving, or explicitly choose text-only approval')
+            text_only=bool(body.get('text_only')) or motion_board
+            if not text_only and not preview_current(shot,preview):raise ValueError('This scene has no current image preview. Generate one, or approve the scene text without a preview: “Approve scene text” under the scene in Storyboard, or text_only: true over MCP.')
             # A planning image may have a different aspect ratio from the final
             # video. Approval accepts its composition; generation uses the output format.
             shot['approved_hash']=shot_hash(shot)
-            shot['approval_text_only']=bool(body.get('text_only'))
-            shot['approved_preview_media_id']=preview.get('mediaId') if preview_current(shot,preview) and not body.get('text_only') else None
-        return store(app,project,candidate,'Approve storyboard scenes',[{'clip':s['name'],'changes':['Approve this exact scene revision'+(' (text only)' if body.get('text_only') else '')]} for s in shots])
+            shot['approval_text_only']=text_only
+            shot['approved_preview_media_id']=preview.get('mediaId') if preview_current(shot,preview) and not text_only else None
+        return store(app,project,candidate,'Approve storyboard scenes',[{'clip':s['name'],'changes':['Approve this exact scene revision'+(' (text only)' if body.get('text_only') or motion_board else '')]} for s in shots])
     caps=capabilities(app)
+    if action in ('previews','characters') and motion_board:raise ValueError('Huashu Motion scenes need no image previews or cast references. Approve the scene text, then produce.')
     if action in ('previews','characters') and not caps['image_model']:raise ValueError('Install an image model in Settings to generate storyboard previews. Text planning remains available.')
     if action=='produce':
         if 'shot_ids' in body and not body['shot_ids']:raise ValueError('Select at least one approved scene')
-        final_look=body.get('video_style') or board.get('video_style')
+        final_look='original' if motion_board else body.get('video_style') or board.get('video_style')
         if final_look not in ('original','realistic','sketch'):raise ValueError('Choose the final video style before producing scenes. Existing takes keep their generated look.')
-        if not caps['video_ready']:raise ValueError('Install the video generation model before producing the storyboard')
-        if any(s.get('approved_hash')!=shot_hash(s) for s in shots):raise ValueError('Review and approve every selected scene revision before producing video')
+        if motion_board:require_engine(app,MOTION)
+        elif not caps['video_ready']:raise ValueError('Install the video generation model before producing the storyboard'+(', or switch this storyboard to the huashu-motion engine (configure, engine: huashu-motion)' if motion_ready(app) else ''))
+        if any(not approved(s) for s in shots):raise ValueError('Review and approve every selected scene revision before producing video')
         scene_lookup={scene['id']:scene for scene in project.get('scenes',[])}
         for shot in shots:
             if shot.get('preview_scene_id') and not shot.get('approval_text_only'):
@@ -225,7 +275,7 @@ def prepare(app,project,body):
                     raise ValueError('The approved scene preview is stale or unavailable. Generate and approve a current preview before producing video, or explicitly choose text-only approval without the preview.')
                 shot['approved_preview_media_id']=preview['mediaId']
         shots=[dict(shot,video_style=final_look) for shot in shots]
-        if hasattr(app,'ref2va_available') and not app.ref2va_available() and not (hasattr(app,'using_fastvideo') and app.using_fastvideo()):
+        if not motion_board and hasattr(app,'ref2va_available') and not app.ref2va_available() and not (hasattr(app,'using_fastvideo') and app.using_fastvideo()):
             needs_reference=any(s.get('preview_scene_id') and (s.get('preview_style','realistic')!=s.get('video_style','realistic') or s.get('preview_style')=='sketch' or s.get('character_ids') or s.get('reference_media_ids')) for s in shots)
             if needs_reference:raise ValueError('This video engine needs Ref2VA to reinterpret a sketch in a different final style. Install it, or generate previews in the chosen final style first.')
         if body.get('include_music') and not caps['music_ready']:raise ValueError('Connect or install the music model before including a soundtrack')
@@ -262,10 +312,13 @@ def prepare(app,project,body):
     active=[r for r in project.get('productionRequests',[]) if r.get('board_id')==board['id'] and r.get('action')==action and r.get('status') in ('approved','dispatching','queued')]
     scene_lookup={s['id']:s for s in project.get('scenes',[])}
     if any((not r.get('scene_ids') and set(r.get('shot_ids',[]))&set(ids)) or any(scene_lookup.get(i,{}).get('status') in ('queued','running') and scene_lookup.get(i,{}).get('production',{}).get('shot_id') in ids for i in r.get('scene_ids',[])) for r in active):raise ValueError('That production step is already queued or running')
-    request={'id':uuid.uuid4().hex[:16],'board_id':board['id'],'action':action,'shot_ids':ids,'shots':copy.deepcopy(shots),'image_model':caps['image_model'],'render_output':render_output,'mute_scene_audio':bool(body.get('mute_scene_audio')),'include_music':bool(body.get('include_music')),'music_brief':board.get('music_brief',''),'existing_music_clip_id':board.get('existing_music_clip_id'),'board_hash':digest(board),'status':'approved','created':time.time(),'destination_hash':tracks_hash(project),'scene_ids':[]}
+    request={'id':uuid.uuid4().hex[:16],'board_id':board['id'],'action':action,'engine':board_engine(board) if action=='produce' else None,'shot_ids':ids,'shots':copy.deepcopy(shots),'image_model':caps['image_model'],'render_output':render_output,'mute_scene_audio':bool(body.get('mute_scene_audio')),'include_music':bool(body.get('include_music')),'music_brief':board.get('music_brief',''),'existing_music_clip_id':board.get('existing_music_clip_id'),'board_hash':digest(board),'status':'approved','created':time.time(),'destination_hash':tracks_hash(project),'scene_ids':[]}
     candidate.setdefault('productionRequests',[]).append(request)
     label='Generate character references' if action=='characters' else 'Generate storyboard image previews' if action=='previews' else 'Produce approved storyboard'
-    summary=[{'clip':s['name'],'changes':[('Generate '+str(caps['image_model'])+' '+s.get('preview_style','realistic')+' preview') if action in ('previews','characters') else 'Generate '+str(s['seconds'])+' seconds of video · '+({'original':'scene’s visual style','realistic':'photorealistic','sketch':'animated sketch'}.get(s.get('video_style'),'scene’s visual style'))+' · candidate take']} for s in shots]
+    def produce_line(s):
+        if motion_board:return 'Huashu Motion film, '+format(float(s['seconds']),'g')+' s · '+str((s.get('motion') or {}).get('template') or 'kinetic-type')+' template · candidate take'
+        return 'Generate '+str(s['seconds'])+' seconds of video · '+({'original':'each scene keeps the look its description asks for','realistic':'photorealistic','sketch':'animated sketch'}.get(s.get('video_style'),'each scene keeps the look its description asks for'))+(' (this run only; the board saves '+str(board.get('video_style'))+')' if body.get('video_style') and body.get('video_style')!=board.get('video_style') else '')+' · candidate take'
+    summary=[{'clip':s['name'],'changes':[('Generate '+str(caps['image_model'])+' '+s.get('preview_style','realistic')+' preview') if action in ('previews','characters') else produce_line(s)]} for s in shots]
     if request['mute_scene_audio']:summary.append({'clip':'Scene audio','changes':['Mute generated scene audio in the timeline']})
     if request['include_music']:summary.append({'clip':'Soundtrack','changes':['Generate one instrumental music candidate from the saved brief']})
     return store(app,project,candidate,label,summary,{'request_id':request['id']})
@@ -294,6 +347,7 @@ def dispatch(app,slug,spec):
     """Runs after confirmation; persist all scene/job identities before dispatch."""
     import motion_tools
     if motion_tools.owns(app,slug,spec):return motion_tools.dispatch(app,slug,spec)
+    if motion_tools.owns_board(app,slug,spec):return motion_tools.dispatch_board(app,slug,spec)
     with app.job_lock:
         with app.lock:
             p=app.load_project_slug(slug);request=next((r for r in p.get('productionRequests',[]) if r['id']==spec['request_id']),None)
@@ -487,7 +541,9 @@ def handle(app,action,body):
     if action=='production-retry':
         sid=body.get('scene_id');scene=next((s for s in project['scenes'] if s['id']==sid and s.get('production')),None)
         if not scene or scene.get('status')!='error':raise ValueError('Choose a failed production job')
-        app.enqueue(sid,project);return {'ok':True}
+        if scene.get('video_model')==MOTION:app.enqueue_motion(sid,project['slug'])
+        else:app.enqueue(sid,project)
+        return {'ok':True}
     raise ValueError('Unknown production action')
 
 def model_storyboard_chat(app,project,message,body):
