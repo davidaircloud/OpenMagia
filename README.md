@@ -26,6 +26,31 @@ Built on [h3.c](https://github.com/antirez/h3.c), OpenMagia runs MiniMax H3 nati
 
 > **Local by default.** Your footage, references, generations, prompts, timelines, and exports live in a folder you control.
 
+## See OpenMagia
+
+### Plan the story
+
+![Multimodal storyboard with editable scene drafts and visual previews](docs/screenshots/storyboard.webp)
+
+### Build a recurring cast
+
+![Approved character references and scene assignments for Alberto and Elena](docs/screenshots/storyboard-cast.webp)
+
+### Finish the edit
+
+![Editable on-screen text, the video Inspector and filmstrip timeline](docs/screenshots/editor-text.webp)
+
+<details>
+<summary>See Animate and Magia</summary>
+
+![Unified Animate panel with editable keyframes](docs/screenshots/editor-animate.webp)
+
+![Magia presenting a reviewable caption styling proposal](docs/screenshots/magia-chat.webp)
+
+</details>
+
+Screenshots show the current application with existing generated footage and prepared demonstration copy. [Screenshot notes](docs/screenshots/README.md).
+
 ## Storyboard, Cast and editing update
 
 Develop a story in the Magia panel with recurring characters, scene drafts, image/video/audio references and visual previews. Generate and approve character references, choose scene assignments, review scene revisions, then send approved scenes to local video production. Generation and placement on the timeline remain separate review steps.
