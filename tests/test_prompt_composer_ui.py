@@ -36,7 +36,9 @@ class PromptComposerUiTests(unittest.TestCase):
         self.assertIn('class="composerPromptLabel" for="musicPrompt"', html)
         self.assertIn('.h3Composer :is(#genPrompt,#musicPrompt)', css)
         self.assertIn('#musicGenerationControls #musicLyrics{', css)
-        self.assertIn('border:1px solid #34343a!important', css)
+        # Lyrics keep the outlined field, drawn with the theme's control line.
+        self.assertIn('#musicGenerationControls #musicLyrics{min-height:220px!important;margin-top:10px;padding:13px 14px!important;border:1px solid var(--control-line)!important', css)
+        self.assertIn('--control-line:', css)
 
     def test_browser_rejects_shared_style_that_drops_authored_subject(self):
         script = (ROOT / "app.js").read_text(encoding="utf-8")
