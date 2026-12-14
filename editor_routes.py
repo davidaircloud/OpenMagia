@@ -16,6 +16,30 @@ def handle(handler, app, action, body):
     origin=handler.headers.get('Origin')
     if host not in ('127.0.0.1','localhost','[::1]') or (origin and urllib.parse.urlparse(origin).netloc != handler.headers.get('Host')):
         raise ValueError('Editor tools accept only same-origin local requests')
+    if action=='place-media-propose':
+        import timeline_arrange
+        with app.lock:
+            project=app.load_project()
+            if body.get('project')!=project['slug']:raise ValueError('The active project changed')
+            return timeline_arrange.place_media(app,project,body)
+    if action=='generation-propose':
+        import generation_tools
+        with app.lock:
+            project=app.load_project()
+            if body.get('project')!=project['slug']:raise ValueError('The active project changed')
+            return generation_tools.propose(app,project,body)
+    if action=='close-gaps':
+        import timeline_arrange
+        with app.lock:
+            project=app.load_project()
+            if body.get('project')!=project['slug']:raise ValueError('The active project changed')
+            return timeline_arrange.propose(app,project,body)
+    if action.startswith('production-'):
+        import production_service
+        return production_service.handle(app,action,body)
+    if action in ('fonts','captions','caption-propose','caption-edit','caption-frame'):
+        import caption_routes
+        return caption_routes.handle(app,action,body)
     if action in ('inspector-tools','inspect-clip','inspector-propose'):
         import inspector_tools
         if action=='inspector-tools':return inspector_tools.catalog()
@@ -49,13 +73,52 @@ def handle(handler, app, action, body):
         if not job:raise ValueError('Unknown analysis job')
         if body.get('cancel') and job['status'] in ('queued','running'):job['status']='cancelled'
         return dict(job)
+    if action=='waveform':
+        import timeline_previews
+        with app.lock:
+            project=app.load_project()
+            if body.get('project')!=project['slug']:raise ValueError('The active project changed')
+            media=next((m for m in project['media'] if m['id']==body.get('media_id') and m.get('hasAudio')),None)
+            if not media:raise ValueError('This clip has no audio stream')
+            source=app.abs_media(project,media).resolve()
+            if app.proj_dir(project['slug']).resolve() not in source.parents:raise ValueError('Media must belong to this project')
+        return timeline_previews.audio_waveform(source)
+    if action=='speech-status':return {'installed':editor_jobs.speech_ready(app.ROOT),'model':'Whisper base','model_download':'Downloaded on first transcription'}
     if action=='install-speech':return editor_jobs.submit('Install local speech',lambda job:editor_jobs.install_speech(app.ROOT,job))
     with app.lock:
         project=app.load_project()
         root=app.proj_dir(project['slug'])
         if body.get('project') and body['project']!=project['slug']:raise ValueError('The active project changed')
+        if action=='detach-audio':
+            import speed_map
+            import uuid
+            clip_id=body.get('clip_id')
+            clip=next((c for track in project['tracks'] if track['kind']=='video' for c in track['clips'] if c['id']==clip_id),None)
+            if not clip or not any(m['id']==clip['mediaId'] and m.get('hasAudio') for m in project['media']):
+                raise ValueError('Choose a video clip with audio')
+            before=copy.deepcopy(project)
+            tracks=[track for track in project['tracks'] if track['kind']=='audio']
+            if body.get('detach'):
+                if clip.get('detached'):return {'ok':True}
+                start=clip['start'];end=start+speed_map.duration(clip)
+                lane=next((track for track in tracks if not track.get('muted') and all(
+                    other['start']>=end or other['start']+speed_map.duration(other)<=start for other in track['clips'])),None)
+                if lane is None:
+                    lane={'id':'A-'+uuid.uuid4().hex[:10],'kind':'audio','name':'Detached audio','clips':[]}
+                    project['tracks'].append(lane)
+                audio={key:copy.deepcopy(clip[key]) for key in ('mediaId','start','in','out','speed','volume','audioFade','audioProcessing','muted') if key in clip}
+                audio['id']=uuid.uuid4().hex[:12]
+                lane['clips'].append(audio)
+                clip.update(detached=True,audioClipId=audio['id'])
+            else:
+                for lane in tracks:
+                    lane['clips']=[c for c in lane['clips'] if c['id']!=clip.get('audioClipId')]
+                clip.update(detached=False,audioClipId=None)
+            app.push_timeline_undo(before)
+            app.save_project(project)
+            return {'ok':True}
         if action=='inspect':
-            return {'project':project['slug'],'revision':editor_service.revision(project),'tracks':project.get('tracks',[]),'media':project.get('media',[]),'speech_installed':(app.ROOT/'addons'/'speech'/'bin'/'python').is_file()}
+            return {'project':project['slug'],'revision':editor_service.revision(project),'tracks':project.get('tracks',[]),'media':project.get('media',[]),'speech_installed':editor_jobs.speech_ready(app.ROOT)}
         if action=='search':return {'results':editor_service.search(project,body.get('query',''))}
         if action=='subtitles':
             format=body.get('format','srt')
@@ -141,6 +204,7 @@ def handle(handler, app, action, body):
                 import generation_context
                 result=generation_context.align_lyrics(generation_context.lyrics(media,project),result)
             if action in ('transcribe','align-lyrics'):result['words']=editor_service.validate_words(result['words'],float(media['duration']))
+            if action in ('transcribe','align-lyrics') and not result['words']:raise ValueError('No spoken or sung words were detected. No subtitles were generated. For a silent scene, ask Magia to suggest on-screen story captions.')
             result['fingerprint']=fingerprint
             result['job_id']=job['id']
             with app.lock:

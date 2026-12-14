@@ -30,7 +30,7 @@ def context(project, selected_id, scope):
 
 
 CAPABILITIES = """Here’s the full editing toolkit I can use:
-• Clip: rename media labels, move clips, trim source in/out, remove clips, mute or detach audio, and change volume.
+• Clip: rename media labels, move clips, close empty timeline gaps, trim source in/out, remove clips, mute or detach audio, and change volume.
 • Framing: zoom and horizontal/vertical position; harmonize resized images and video to fill the canvas.
 • Color: exposure, contrast, saturation, temperature, tint, shadows, highlights, and three-way color wheels. Choose Rec.709, HDR PQ/HLG or camera Log input, plus imported camera and look LUTs.
 • Animation: push/pull and pans, precise zoom/position keyframes, independent animation layers, and audio fade-in/out.
@@ -38,7 +38,9 @@ CAPABILITIES = """Here’s the full editing toolkit I can use:
 • Effects: blur; split, cinematic, rectangle, ellipse, circle, diamond, heart and star masks, with size, position and inversion.
 • Speed: constant speed or a speed ramp, with source anchors; timing changes do not automatically ripple neighboring clips.
 • Sound: gain, voice processing, denoise, compression and loudness normalization. Voice processing and normalization are rendered on export.
+• Captions: editable caption tracks, installed local fonts, bold/italic, position, fill/background, stroke, shadow and glow; style selected cues, clips, tracks or the whole edit.
 • Subtitles and search: transcribe with word timing, show/hide subtitles, index visible content, and render accurate color previews. MCP also exposes word timing edits, SRT/VTT export and subtitle burn-in.
+• Production: plan a visual storyboard, generate sketch or realistic previews, approve scene revisions, then generate candidate videos and an optional soundtrack. Extend scenes using source handles or generate a continuation. Review placement before replacing your current edit.
 Choose a tool or describe the result you want."""
 
 def assess(items):
@@ -53,6 +55,7 @@ def assess(items):
 
 def question_reply(message,items):
     lower=message.casefold()
+    if items and all(item.get('kind')=='audio' for item in items) and re.search(r'what.*(?:audio|sound)|audio.*tools',lower):return 'For this audio-only edit I can trim or move clips, change gain, add fades, adjust speed, and prepare voice cleanup or loudness normalization for export. I can also prepare dialogue or lyric timing. Visible captions and picture effects need an image or video; Storyboard can help plan visuals for your music.'
     if re.search(r'suggest|recommend|polish',lower) and not re.search(r'^(why|how)',lower):return None
     if re.search(r'what (?:else )?(?:can|do)|full list|(?:list|show|tell me).*?(?:tools|features|capabilities|options|everything)|what .*?(?:tools|features|options)|list (?:everything|all)|all (?:the )?(?:tools|features|options)|capabilit|what options|^help[?.! ]*$',lower):return CAPABILITIES
     if re.search(r'^(?:why|how|does|is |are |can you explain|what is|what are)',lower):
@@ -94,7 +97,7 @@ def decide(app,message,history,items,prior,playhead=None):
         options=[key for key,value in prior.get('options',{}).items() if value and key in CATEGORIES];intent='edit'
     result={'intent':intent,'options':options,'recipe_id':'subtle','reply':HELP if intent=='help' else 'What would you like to change: the picture, the cuts, or the sound?','used_model':False,'adjustments':inferred,'clip_ids':[],'tasks':inspector_tools.infer_tasks(message,items)}
     fallback=copy.deepcopy(result)
-    if getattr(app,'magia_model_available',app.formatter_available)():
+    if getattr(app,'magia_model_available',app.formatter_available)() and not re.search(r'generate word subtitles|transcribe',lower):
         prompt=("You are Magia, a concise video-editing assistant. Return one JSON object only. Reply in at most three short sentences. Say gentle movement rather than transforms, and cutaways rather than overlays. Avoid technical implementation terms. "
           'Schema: {intent:"help"|"clarify"|"edit",reply:string,options:array,recipe_id:string,adjustments:object,clip_ids:array,tasks:array}. '
           'Allowed options: '+','.join(CATEGORIES)+'. Recipe: subtle,narrative,social,cinematic,audio-first. '
@@ -158,7 +161,7 @@ def decide(app,message,history,items,prior,playhead=None):
 def recommend_message(message):return bool(re.search(r'suggest|recommend|polish',message,re.I))
 
 def public_record(record):
-    return {**{key:record[key] for key in ('id','label','summary','created','status')},'jobs':record.get('jobs',[])}
+    return {**{key:record[key] for key in ('id','label','summary','created','status')},'jobs':record.get('jobs',[]),'workspace':record.get('workspace','timeline')}
 
 
 def delta(before,after):
@@ -173,25 +176,27 @@ def delta(before,after):
     for track in before['tracks']:
         for index,clip in enumerate(track['clips']):
             if clip['id'] not in remaining:changes.append({'clip_id':clip['id'],'deleted':copy.deepcopy(clip),'track_id':track['id'],'index':index})
-    if before.get('subtitle_burn_in')!=after.get('subtitle_burn_in') or ('subtitle_burn_in' in before)!=('subtitle_burn_in' in after):changes.append({'project_field':'subtitle_burn_in','before':{'present':'subtitle_burn_in' in before,'value':before.get('subtitle_burn_in')},'after':after.get('subtitle_burn_in')})
+    for key in ('subtitle_burn_in','captionTracks','captionStyle','productionBoard','productionRequests','characters','canvas'):
+        if before.get(key)!=after.get(key) or (key in before)!=(key in after):changes.append({'project_field':key,'before':{'present':key in before,'value':copy.deepcopy(before.get(key))},'after':copy.deepcopy(after.get(key))})
     old_media={m['id']:m for m in before.get('media',[])}
     for media in after.get('media',[]):
         old=old_media.get(media['id'])
         if old and old.get('name')!=media.get('name'):changes.append({'media_field':'name','media_id':media['id'],'before':old.get('name'),'after':media.get('name')})
+        if old and old.get('transcript')!=media.get('transcript'):changes.append({'media_field':'transcript','media_id':media['id'],'before':copy.deepcopy(old.get('transcript')),'after':copy.deepcopy(media.get('transcript'))})
     return changes
 
 
 
-def store_candidate(project,candidate,summary,label,direction='',scope='selected',clip_ids=None,options=None,adjustments=None,tasks=None):
+def store_candidate(project,candidate,summary,label,direction='',scope='selected',clip_ids=None,options=None,adjustments=None,tasks=None,production_action=None,workspace='timeline'):
     if not delta(project,candidate) and not tasks:raise ValueError('These settings are already in place')
     token=uuid.uuid4().hex;rev=editor_service.revision(project)
     clip_ids=clip_ids or []
     target=summary[0]['clip'] if len(clip_ids)==1 and summary else 'Whole edit' if scope=='timeline' else f'{len(clip_ids)} clips'
-    public={'id':token,'revision':rev,'label':str(label)[:200],'summary':summary,'options':options or {},'direction':direction,'scope':scope,'target':target,'adjustments':adjustments or {},'tasks':tasks or []}
+    public={'id':token,'revision':rev,'label':str(label)[:200],'summary':summary,'options':options or {},'direction':direction,'scope':scope,'target':target,'adjustments':adjustments or {},'tasks':tasks or [],'production':bool(production_action),'workspace':workspace}
     for key in list(DRAFTS):
         if time.time()-DRAFTS[key]['created']>3600:DRAFTS.pop(key,None)
     if len(DRAFTS)>=100:DRAFTS.pop(next(iter(DRAFTS)))
-    DRAFTS[token]={'project':project['slug'],'revision':rev,'media_names':{m['id']:m.get('name') for m in candidate.get('media',[]) if any(old['id']==m['id'] and old.get('name')!=m.get('name') for old in project.get('media',[]))},'project_settings':{key:candidate[key] for key in ('subtitle_burn_in',) if key in candidate},'after_tracks':copy.deepcopy(candidate['tracks']),'timelineMagia':copy.deepcopy(candidate.get('timelineMagia')),'public':public,'tasks':tasks or [],'created':time.time()}
+    DRAFTS[token]={'production_action':copy.deepcopy(production_action),'media_transcripts':{m['id']:copy.deepcopy(m.get('transcript')) for m in candidate.get('media',[]) if any(old['id']==m['id'] and old.get('transcript')!=m.get('transcript') for old in project.get('media',[]))},'project':project['slug'],'revision':rev,'media_names':{m['id']:m.get('name') for m in candidate.get('media',[]) if any(old['id']==m['id'] and old.get('name')!=m.get('name') for old in project.get('media',[]))},'project_settings':{key:candidate[key] for key in ('subtitle_burn_in','captionTracks','captionStyle','productionBoard','productionRequests','characters','canvas') if key in candidate},'after_tracks':copy.deepcopy(candidate['tracks']),'timelineMagia':copy.deepcopy(candidate.get('timelineMagia')),'public':public,'tasks':tasks or [],'created':time.time()}
     return public
 
 def handle(app,action,body):
@@ -203,9 +208,26 @@ def handle(app,action,body):
             if body.get('project')!=project['slug']:raise ValueError('The active project changed. Open Magia again.')
             snapshot=copy.deepcopy(project);rev=editor_service.revision(project)
         scope='selected' if body.get('scope')=='selected' else 'timeline';selected=str(body.get('selected_clip_id') or '')
-        if re.search(r'whole (?:edit|video|timeline)|entire (?:edit|video|timeline)|all (?:the )?clips',message,re.I):scope='timeline'
+        if re.search(r'whole (?:edit|video|timeline)|entire (?:edit|video|timeline)|all (?:of )?(?:the )?(?:clips|videos|scenes|captions|subtitles)',message,re.I):scope='timeline'
         if re.search(r'(?:only|just) (?:this|the selected) clip',message,re.I) and selected:scope='selected'
+        import timeline_arrange
+        arrangement=timeline_arrange.chat(app,snapshot,message,body)
+        if arrangement is not None:return arrangement
+        import caption_routes
+        preflight=caption_routes.preflight(snapshot,message,body)
+        if preflight is not None:return preflight
+        import production_service
+        model_reply=production_service.model_storyboard_chat(app,snapshot,message,body)
+        if model_reply is not None:return model_reply
+        generation_reply=production_service.generation_chat(app,snapshot,message,body)
+        if generation_reply is not None:return generation_reply
+        production_reply=production_service.chat(app,snapshot,message,body)
+        if production_reply is not None:return production_reply
         items=context(snapshot,selected,scope)
+        if not re.search(r'(?:use|apply|align).*lyrics|generate word|transcrib',message,re.I):
+            import caption_routes
+            caption_reply=caption_routes.chat(app,snapshot,message,{**body,'scope':scope,'selected_clip_id':selected})
+            if caption_reply is not None:return caption_reply
         if re.search(r'(suggest|recommend|draft|compose).*?(music|soundtrack|score)|music for (?:this|the)',message,re.I):return generation_context.music_suggestion(snapshot,items)
         lyric_request=bool(re.search(r'(?:use|apply|add|align).*?(?:song )?lyrics.*?(?:caption|subtitle)|lyrics (?:as|to) (?:caption|subtitle)',message,re.I))
         if lyric_request:
@@ -303,7 +325,7 @@ def handle(app,action,body):
     with app.lock:
         project=app.load_project()
         if body.get('project')!=project['slug']:raise ValueError('The active project changed. Open Magia again.')
-        if action=='chat-edits':return {'edits':[public_record(r) for r in project.get('magiaChatEdits',[]) if r['status']=='active'],'local_available':getattr(app,'magia_model_available',app.formatter_available)()}
+        if action=='chat-edits':return {'edits':[public_record(r) for r in project.get('magiaChatEdits',[]) if r['status']=='active' and (not body.get('workspace') or r.get('workspace','timeline')==body['workspace'])],'local_available':getattr(app,'magia_model_available',app.formatter_available)()}
         if action=='chat-apply':
             identifier=str(body.get('id') or '')
             existing=next((r for r in project.get('magiaChatEdits',[]) if r['id']==identifier),None)
@@ -311,13 +333,14 @@ def handle(app,action,body):
             draft=DRAFTS.get(identifier)
             if not draft or draft['project']!=project['slug']:raise ValueError('This suggestion expired. Ask Magia to prepare it again.')
             if draft['revision']!=editor_service.revision(project):raise ValueError('The timeline changed. Ask Magia to refresh this suggestion before applying it.')
-            if len(project.get('magiaChatEdits',[]))>=100:raise ValueError('Reset an earlier Magia edit before adding more.')
+            if len([r for r in project.get('magiaChatEdits',[]) if r.get('status')=='active'])>=100:raise ValueError('Reset an earlier Magia edit before adding more.')
             candidate=copy.deepcopy(project);candidate['tracks']=copy.deepcopy(draft['after_tracks']);candidate.update(copy.deepcopy(draft.get('project_settings',{})))
             for media in candidate.get('media',[]):
                 if media['id'] in draft.get('media_names',{}):media['name']=draft['media_names'][media['id']]
+                if media['id'] in draft.get('media_transcripts',{}):media['transcript']=copy.deepcopy(draft['media_transcripts'][media['id']])
             if draft.get('timelineMagia') is not None:candidate['timelineMagia']=copy.deepcopy(draft['timelineMagia'])
             changes=delta(project,candidate)
-            record={'id':identifier,'label':draft['public']['label'],'summary':draft['public']['summary'],'created':time.time(),'status':'active','changes':changes,'created_tracks':[t['id'] for t in candidate['tracks'] if t['id'] not in {t['id'] for t in project['tracks']}]}
+            record={'workspace':draft['public'].get('workspace','timeline'),'id':identifier,'label':draft['public']['label'],'summary':draft['public']['summary'],'created':time.time(),'status':'active','changes':changes,'created_tracks':[t['id'] for t in candidate['tracks'] if t['id'] not in {t['id'] for t in project['tracks']}]}
             import editor_routes,editor_jobs
             from types import SimpleNamespace
             class CandidateApp:
@@ -334,20 +357,26 @@ def handle(app,action,body):
                 for job in queued:
                     if job['id'] in editor_jobs.jobs:editor_jobs.jobs[job['id']]['status']='cancelled'
                 raise
+            if draft.get('production_action'):record['production_request_id']=draft['production_action']['request_id']
             record['jobs']=queued;record['analysis_before']=analysis_before
-            candidate.setdefault('magiaChatEdits',[]).append(record)
-            if analysis_before or draft.get('media_names'):app.push_timeline_undo(project,include_analysis=bool(analysis_before),include_names=bool(draft.get('media_names')))
+            previous=candidate.get('magiaChatEdits',[])
+            candidate['magiaChatEdits']=[r for r in previous if r.get('status')=='active']+[r for r in previous if r.get('status')!='active'][-20:]+[record]
+            if analysis_before or draft.get('media_transcripts') or draft.get('media_names'):app.push_timeline_undo(project,include_analysis=bool(analysis_before or draft.get('media_transcripts')),include_names=bool(draft.get('media_names')))
             else:app.push_timeline_undo(project)
             try:app.save_project(candidate)
             except Exception:
                 for job in queued:
                     if job['id'] in editor_jobs.jobs:editor_jobs.jobs[job['id']]['status']='cancelled'
                 raise
+            if draft.get('production_action'):
+                import production_service
+                production_service.launch(app,project['slug'],draft['production_action'])
             return {'edit':public_record(record)}
         if action=='chat-reset':
             candidate=copy.deepcopy(project);records=candidate.get('magiaChatEdits',[])
-            targets=[r for r in records if r['status']=='active' and (body.get('all') or r['id']==body.get('id'))]
+            targets=[r for r in records if r['status']=='active' and (body.get('all') or r['id']==body.get('id')) and (not body.get('workspace') or r.get('workspace','timeline')==body['workspace'])]
             if not targets:raise ValueError('That Magia edit has already been reset or undone.')
+            cancel_production=[r['production_request_id'] for r in targets if r.get('production_request_id')]
             for record in reversed(targets):
                 import editor_jobs
                 job_ids={job['id'] for job in record.get('jobs',[])}
@@ -362,11 +391,16 @@ def handle(app,action,body):
                 for change in record['changes']:
                     if change.get('media_field'):
                         media=next((m for m in candidate['media'] if m['id']==change['media_id']),None)
-                        if not media or media.get('name')!=change['after']:raise ValueError('The media label was changed later. Your name has been kept.')
-                        media['name']=change['before'];continue
+                        key=change['media_field']
+                        if not media or media.get(key)!=change['after']:raise ValueError('The media '+key+' was changed later. Your changes have been kept.')
+                        if change['before'] is None:media.pop(key,None)
+                        else:media[key]=copy.deepcopy(change['before'])
+                        continue
                     if change.get('project_field'):
                         key=change['project_field']
-                        if candidate.get(key)!=change['after']:raise ValueError('The subtitle export setting was changed later. Your edit has been kept.')
+                        if candidate.get(key)!=change['after']:
+                            normalize=lambda rows:[{k:v for k,v in r.items() if k not in ('status','scene_ids','error','cancelled_scene_ids')} for r in rows or []]
+                            if key!='productionRequests' or normalize(candidate.get(key))!=normalize(change['after']):raise ValueError('These project settings were changed later. Your edit has been kept.')
                         if change['before']['present']:candidate[key]=change['before']['value']
                         else:candidate.pop(key,None)
                         continue
@@ -400,5 +434,8 @@ def handle(app,action,body):
             if any(record.get('analysis_before') or any(c.get('media_field') for c in record['changes']) for record in targets):app.push_timeline_undo(project,include_analysis=True,include_names=True)
             else:app.push_timeline_undo(project)
             app.save_project(candidate)
+            if cancel_production:
+                import production_service,threading
+                threading.Thread(target=production_service.cancel_scenes,args=(app,project['slug'],cancel_production),daemon=True).start()
             return {'ok':True,'reset':len(targets)}
     raise ValueError('Unknown Magia chat action')

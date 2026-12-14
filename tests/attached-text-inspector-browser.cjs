@@ -1,0 +1,27 @@
+const {chromium}=require(process.env.OPENMAGIA_PLAYWRIGHT||'playwright');const assert=require('node:assert/strict');
+(async()=>{const browser=await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});try{
+ const page=await browser.newPage({viewport:{width:1500,height:1000}}),errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(5000);
+ await page.goto(process.env.OPENMAGIA_TEST_URL||'http://127.0.0.1:18730');await page.waitForFunction(()=>typeof state!=='undefined'&&state?.media?.length);
+ await page.evaluate(async()=>{setHubView('editor');await captionEdit({action:'create',mode:'editorial',clip_ids:['c'],text:'Linked title'});seekTo(1);select({type:'clip',id:'c'});});
+ await page.locator('[data-clip-tab="captions"]').click();await page.getByText('Style text 1',{exact:true}).click();
+ await page.locator('.attachedTextEditor .captionFont').waitFor();assert.equal(await page.locator('[data-clip-tab="captions"]').getAttribute('aria-selected'),'true');
+ assert.equal(await page.evaluate(()=>sel?.type),'caption');
+ const actions=page.locator('.attachedTextEditor .captionEndActions');assert(await actions.getByRole('button',{name:'Detach caption',exact:true}).evaluate(node=>node.classList.contains('danger')));
+ assert(await page.getByRole('button',{name:'Delete text 1',exact:true}).isVisible());
+ assert(await page.getByLabel('Text 1 content',{exact:true}).isVisible());
+ assert.equal(await page.locator('.attachedTextEditor .captionText').count(),0);
+ const aligned=await page.locator('.captionTypography input').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().top));assert(aligned.every(top=>Math.abs(top-aligned[0])<1));
+ for(const name of ['Text color','Background color','Glow color'])assert(await page.getByLabel(name+' hex',{exact:true}).isVisible());
+ await page.getByLabel('Glow color hex',{exact:true}).fill('#FF88CC');await page.getByLabel('Glow color hex',{exact:true}).press('Tab');
+ await page.waitForFunction(()=>state.captionTracks.flatMap(t=>t.cues).some(c=>c.style.glow_color==='#FF88CC'));
+ const cursor=await page.locator('#playhead').evaluate(node=>getComputedStyle(node).cursor);assert.equal(cursor,'ew-resize');
+ assert(await actions.evaluate(node=>node.parentElement.lastElementChild===node));
+ await page.locator('[data-clip-tab="animate"]').click();assert.equal(await page.evaluate(()=>sel?.type),'clip');assert.equal(await page.locator('[data-clip-tab="animate"]').getAttribute('aria-selected'),'true');
+ await page.locator('.captionCue').first().click();assert(await page.locator('.attachedTextEditor .captionFont').isVisible());assert.equal(await page.locator('[data-clip-tab="captions"]').getAttribute('aria-selected'),'true');
+ await page.evaluate(async()=>{const c=findClip('c');await putClip(c,{zoom:1.4,blur:{enabled:true,amount:1},color:{exposure:.1}},false);drawNow();});
+ await page.waitForFunction(()=>captionView.cues[0]?.renderedImage?.captionBounds);
+ await page.screenshot({path:'/tmp/openmagia-attached-text-inspector.png'});
+ await page.locator('.attachedTextEditor').getByRole('button',{name:'Detach caption',exact:true}).click();
+ await page.getByRole('heading',{name:'Caption',exact:true}).waitFor();assert.equal(await page.locator('.attachedTextEditor').count(),0);
+ assert.deepEqual(errors,[]);console.log('Inline linked styling, parent animation navigation, linked rendering, trailing destructive actions and detached inspector passed.');
+}finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1});

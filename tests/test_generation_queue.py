@@ -55,6 +55,13 @@ class GenerationQueueTests(unittest.TestCase):
             pump.assert_not_called()
             self.assertEqual([], server.sheet_queue)
 
+    def test_interrupted_production_requires_explicit_retry(self):
+        import copy
+        persisted={'slug':'test','scenes':[{'id':'candidate','status':'running','production':{'request_id':'r'}}],'media':[{'id':'m','scene_id':'candidate','status':'running'}],'sheets':[]}
+        with mock.patch.object(server,'active_job',None),mock.patch.object(server,'sheet_active',None),mock.patch.object(server,'queue',[]),mock.patch.object(server,'sheet_queue',[]),mock.patch.object(server,'load_project_slug',side_effect=lambda slug:copy.deepcopy(persisted)),mock.patch.object(server,'save_project') as save,mock.patch.object(server,'pump_queue') as pump:
+            server.recover_queue({'slug':'test'})
+            saved=save.call_args.args[0];self.assertEqual(saved['scenes'][0]['status'],'error');self.assertEqual(saved['media'][0]['status'],'error');pump.assert_not_called()
+
     def test_active_sheet_cannot_be_enqueued_twice(self):
         with mock.patch.object(server, "sheet_active", "sheet"), \
              mock.patch.object(server, "sheet_queue", []), \

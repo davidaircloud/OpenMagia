@@ -28,5 +28,33 @@ if os.environ.get('OPENMAGIA_TEST_GENERATION')=='1':
     project['tracks'].append({'id':'A1','name':'Music','kind':'audio','clips':[{'id':'song-clip','mediaId':'song','start':0,'in':0,'out':4}]})
 (folder/'project.json').write_text(json.dumps(project))
 server.ACTIVE_FILE.write_text(json.dumps({'slug':'test'}))
+# Deterministic adapter for production UI tests; never invokes an AI model.
+if os.environ.get('OPENMAGIA_TEST_PRODUCTION')=='1':
+    import production_service
+    import time
+    production_service.capabilities=lambda app:{'images':[{'id':'qwen-image','ready':True}],'image_model':'qwen-image','video_ready':True,'music_ready':True,'selected_image':'qwen-image'}
+    server.validate_reference_availability=lambda *a:None
+    server.validate_references=lambda *a:None
+    def fixture_worker(sid,p):
+        try:
+            with server.lock:
+                current=server.load_project_slug(p['slug']);scene=next(s for s in current['scenes'] if s['id']==sid);scene['status']='running';server.save_project(current)
+            time.sleep(float(os.environ.get("OPENMAGIA_TEST_JOB_DELAY",".5")))
+            kind=scene['generation_type'];suffix={'image':'.png','video':'.mp4','music':'.wav'}[kind];path=folder/'media'/(sid+suffix)
+            if kind=='image':cmd=['ffmpeg','-v','error','-f','lavfi','-i','color=c=navy:s='+str((scene.get('image_canvas') or scene['params'])['width'])+'x'+str((scene.get('image_canvas') or scene['params'])['height']),'-frames:v','1',str(path)]
+            elif kind=='music':cmd=['ffmpeg','-v','error','-f','lavfi','-i','sine=duration=10',str(path)]
+            else:cmd=['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=640x360:rate=24:duration='+str(scene['params']['frames']/24),'-c:v','libx264',str(path)]
+            subprocess.run(cmd,check=True)
+            with server.lock:
+                current=server.load_project_slug(p['slug']);scene=next((s for s in current['scenes'] if s['id']==sid),None)
+                if scene is None:return
+                media=next(m for m in current['media'] if m.get('scene_id')==sid);info=server.nle.probe(path);media.update(src='media/'+path.name,status='ready',duration=info['duration'],w=info['w'],h=info['h'],hasAudio=info['hasAudio']);scene.update(status='ready',mediaId=media['id']);server.save_project(current)
+        except Exception as error:
+            with server.lock:
+                current=server.load_project_slug(p['slug']);scene=next(s for s in current['scenes'] if s['id']==sid);scene.update(status='error',error=str(error));server.save_project(current)
+        finally:
+            with server.job_lock:
+                server.active_job=None;server.pump_queue(server.load_project_slug(p['slug']))
+    server.run_job_guarded=fixture_worker
 print('Ready',flush=True)
 server.ThreadingHTTPServer(('127.0.0.1',18730),server.Handler).serve_forever()

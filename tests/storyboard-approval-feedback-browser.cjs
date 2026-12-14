@@ -1,0 +1,103 @@
+// Uses the disposable editor fixture and mocked storyboard review state.
+const {chromium}=require(process.env.OPENMAGIA_PLAYWRIGHT||'playwright');
+const assert=require('node:assert/strict');
+(async()=>{
+ const browser=await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
+ try{
+  const page=await browser.newPage({viewport:{width:1500,height:1000}}),errors=[];
+  page.setDefaultTimeout(5000);
+  page.on('pageerror',e=>errors.push(e.message));
+  const board={id:'approval-feedback',idea:'An ant visits Toronto',canvas:{width:640,height:360},video_style:'original',cast:[],scenes:[1,2].map(i=>({id:'shot-'+i,name:'Scene '+i,prompt:'An ant walks through Toronto.',seconds:5,preview_style:'original',video_style:'original',preview_status:'ready',preview_current:false,approved:false,character_ids:[],character_reference_ids:{},reference_media_ids:[]}))};
+  await page.route('**/api/state',async r=>{const response=await r.fetch(),data=await response.json();data.productionBoard=board;data.characters=[{id:'saved-alberto',name:'Saved Alberto',description:'A human-sized ant',images:['m']}];await r.fulfill({json:data});});
+  await page.route('**/api/editor/production-state',r=>r.fulfill({json:{board,requests:[],capabilities:{images:[]}}}));
+  await page.goto(process.env.OPENMAGIA_TEST_URL||'http://127.0.0.1:18730');
+  await page.waitForFunction(()=>typeof state!=='undefined'&&state?.media?.length);
+  const launcher=await page.evaluate(()=>{
+   setHubView('editor');document.querySelector('[data-inspector-tab="generate"]').click();$('#genType').value='storyboard';applyGenerationType();
+   const tile=$('#generationTypeNotice').getBoundingClientRect(),button=$('#openStoryboardBtn').getBoundingClientRect();
+   return Math.abs((tile.top+tile.height/2)-(button.top+button.height/2));
+  });assert(launcher<1);
+  await page.evaluate(()=>openStoryboard());
+  const next=page.locator('#productionContinue').getByRole('button',{name:'Continue to storyboard settings',exact:true});
+  await next.waitFor();assert(await next.isEnabled());
+  await next.click();
+  const notice=page.locator('#toast');
+  assert((await notice.textContent()).includes('Approve at least one scene'));
+  await page.waitForTimeout(3500);assert(await notice.evaluate(el=>el.classList.contains('on')));
+  assert.equal(await page.locator('#productionContinueNotice').count(),0);
+  const layout=await page.evaluate(()=>{
+   const cast=document.querySelector('.productionCast').getBoundingClientRect(),look=document.querySelector('.productionPlanningSettings').getBoundingClientRect();
+   return {separate:cast.top>=look.bottom,labels:[...document.querySelectorAll('#productionBoard h3')].map(n=>n.textContent)};
+  });assert(layout.separate);assert(layout.labels.includes('Cast')&&layout.labels.includes('Scenes'));
+  assert.equal(await page.locator('.productionCast>details').count(),0);
+  await page.screenshot({path:'/tmp/openmagia-cast-layout.png'});
+  await page.getByRole('button',{name:'+ Add character',exact:true}).click();
+  const sheet=page.locator('#timelineMagiaSheet');
+  assert(await sheet.getByLabel('Character name',{exact:true}).isVisible());
+  assert(await sheet.getByLabel('Character description',{exact:true}).isVisible());
+  assert(await sheet.getByRole('button',{name:'Suggest characters from scenes',exact:true}).isVisible());
+  await sheet.getByLabel('Character name',{exact:true}).fill('Alberto');
+  await sheet.getByLabel('Character description',{exact:true}).fill('A human-sized ant');
+  await sheet.getByRole('button',{name:'Choose character scenes',exact:true}).click();
+  assert(await sheet.getByLabel('Character story direction',{exact:true}).isVisible());
+  await sheet.getByLabel('Character story direction',{exact:true}).fill('Wave to Alberto');
+  await sheet.getByRole('checkbox',{name:'Scene 2',exact:true}).check();
+  await sheet.getByRole('button',{name:'Back to character details',exact:true}).click();
+  assert.equal(await sheet.getByLabel('Character name',{exact:true}).inputValue(),'Alberto');
+  assert.equal(await sheet.getByLabel('Character description',{exact:true}).inputValue(),'A human-sized ant');
+  await sheet.getByRole('button',{name:'Choose character scenes',exact:true}).click();
+  assert.equal(await sheet.getByLabel('Character story direction',{exact:true}).inputValue(),'Wave to Alberto');
+  assert(await sheet.getByRole('checkbox',{name:'Scene 2',exact:true}).isChecked());
+  await page.evaluate(()=>closeTimelineMagia());
+  await page.getByRole('button',{name:'+ Add character',exact:true}).click();
+  await sheet.getByRole('button',{name:'Saved Alberto',exact:true}).click();
+  assert(await sheet.getByLabel('Character story direction',{exact:true}).isVisible());
+  assert.equal(await page.evaluate(()=>storyboardCharacterForm.draft.name),'Saved Alberto');
+  await page.evaluate(()=>closeTimelineMagia());
+  board.cast=[{id:'existing',name:'Saved Alberto',description:'An ant',character_id:'saved-alberto',shot_ids:['shot-1']}];
+  await page.evaluate(board=>{storyboardCharacterForm=null;productionView.data.board=board;state.productionBoard=board;renderProductionBoard();},board);
+  await page.getByRole('button',{name:'+ Add character',exact:true}).click();
+  assert.equal(await sheet.getByRole('button',{name:'Saved Alberto',exact:true}).count(),0);
+  await page.route('**/api/editor/production-propose',r=>r.fulfill({status:400,json:{error:'The recurring characters found in these scenes are already in this storyboard’s Cast. Describe a new character below.'}}));
+  await sheet.getByLabel('Character name',{exact:true}).fill('New ant');
+  await sheet.getByRole('button',{name:'Suggest characters from scenes',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('already in this storyboard'));
+  assert.equal(await sheet.getByLabel('Character name',{exact:true}).inputValue(),'New ant');
+  await page.evaluate(()=>{storyboardCharacterForm=null;closeTimelineMagia();});
+  // Approval removes the blocker and restores the normal next step.
+  board.scenes[0].approved=true;
+  await page.evaluate(board=>{document.activeElement.blur();productionView.data.board=board;renderProductionBoard();},board);
+  assert.equal(await page.locator('#productionContinueNotice').count(),0);
+  await page.locator('#productionContinue').getByRole('button',{name:'Continue to storyboard settings',exact:true}).click();
+  assert(await page.evaluate(()=>castReview?.ids.includes('shot-1')));
+  await page.evaluate(()=>{castReview.selected.clear();renderMagiaChat();});
+  await page.locator('#timelineMagiaSheet').getByRole('button',{name:/^(Continue to storyboard settings|Confirm selected scenes and continue)$/}).click();
+  assert.equal(await page.locator('#toast').textContent(),'!Choose at least one scene');
+  await page.waitForTimeout(3500);assert(await page.locator('#toast').evaluate(el=>el.classList.contains('on')));
+  assert.equal(await page.locator('.productionContinuationError').count(),0);
+  await page.evaluate(()=>{
+   const session=magiaChatSession();session.edits=[{id:'e1',label:'Add Alberto',summary:[{clip:'Cast',changes:['Add character. '.repeat(500)]}]}];renderMagiaChatEdits();
+  });
+  assert.equal(await page.locator('#magiaChatApplied .magiaChatEdit').count(),0);
+  const fullWidth=await page.locator('#magiaChatApplied').evaluate(el=>Math.abs(el.clientWidth-el.querySelector('button').getBoundingClientRect().width)<2);assert(fullWidth);
+  await page.locator('#magiaChatApplied').getByRole('button',{name:'Magia edits (1)',exact:true}).click();
+  assert.equal(await page.locator('#timelineMagiaSheet').getAttribute('aria-hidden'),'true');
+  const edits=page.locator('#magiaEditsSheet');assert(await edits.getByRole('button',{name:'Reset Add Alberto',exact:true}).isVisible());
+  assert.equal(await edits.getByText('Add Alberto',{exact:true}).evaluate(node=>getComputedStyle(node).fontSize),'14px');
+  const overflow=await edits.locator('.magiaEditDetails').evaluate(node=>({height:node.clientHeight,scroll:node.scrollHeight}));assert(overflow.height<=240&&overflow.scroll>overflow.height);
+  await page.screenshot({path:'/tmp/openmagia-edits-sheet-refined.png'});
+  await page.route('**/api/editor/chat-reset',r=>r.fulfill({json:{ok:true}}));
+  await edits.getByRole('button',{name:'Reset Add Alberto',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('#magiaEditsBody').textContent.includes('No applied Magia edits.'));
+  await page.keyboard.press('Escape');assert.equal(await edits.getAttribute('aria-hidden'),'true');
+  await page.route('**/api/editor/chat-apply',r=>{board.cast.push({id:'new-manuela',name:'Manuela',description:'A fly',shot_ids:['shot-2']});return r.fulfill({json:{edit:{id:'new-edit',jobs:[]}}});});
+  await page.evaluate(async()=>{
+   const session=magiaChatSession(),proposal={id:'new-character-proposal',label:'Storyboard characters',workspace:'storyboard',production:false,summary:[],target:'Cast'};
+   session.pending=proposal;session.characterContext={name:'Manuela',description:'A fly'};await applyMagiaChat(proposal);
+  });
+  assert(await sheet.getByRole('button',{name:'Generate Manuela reference',exact:true}).isVisible());
+  assert.equal(await sheet.getByRole('button',{name:'Suggest captions',exact:true}).count(),0);
+  assert.deepEqual(errors,[]);
+  console.log('Existing toast timing, separate Cast/Scenes sections, Add character tile, Magia form and continuation passed.');
+ }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1});

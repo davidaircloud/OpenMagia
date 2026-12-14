@@ -7,11 +7,11 @@ import re
 from pathlib import Path
 import speed_map
 
-EDIT_FIELDS = {'start','in','out','zoom','position','motion','keyframes','transformLayers','color','blur','mask','audioFade','audioProcessing','volume','transition','muted','detached','speed','subtitles','audioClipId'}
+EDIT_FIELDS = {'start','in','out','zoom','position','motion','keyframes','transformLayers','color','blur','mask','audioFade','audioProcessing','volume','transition','muted','detached','speed','subtitles','audioClipId','captionSourceId'}
 
 
 def revision(project):
-    return hashlib.sha256(json.dumps({k:v for k,v in project.items() if k!='color_previews'},sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    return hashlib.sha256(json.dumps({k:v for k,v in project.items() if k not in ('color_previews','ui_layout','storyboard_draft')},sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
 
 def validate_clip(clip, media):
@@ -52,8 +52,9 @@ def propose(project, request):
             item['name']=fields['name'].strip();continue
         if kind=='project':
             fields=op.get('fields',{})
-            if set(fields)!={'subtitle_burn_in'} or not isinstance(fields['subtitle_burn_in'],bool):raise ValueError('Unsupported project setting')
-            candidate['subtitle_burn_in']=fields['subtitle_burn_in'];continue
+            if set(fields)-{'subtitle_burn_in','captionTracks','captionStyle','productionBoard','productionRequests'}:raise ValueError('Unsupported project setting')
+            if 'subtitle_burn_in' in fields and not isinstance(fields['subtitle_burn_in'],bool):raise ValueError('Subtitle burn-in must be true or false')
+            candidate.update(copy.deepcopy(fields));__import__('captions').validate(candidate);__import__('production_service').validate(candidate);continue
         track=next((t for t in candidate['tracks'] if any(c['id']==op.get('clip_id') for c in t['clips'])),None)
         clip=next((c for c in track['clips'] if c['id']==op.get('clip_id')),None) if track else None
         if kind=='add':
@@ -110,20 +111,21 @@ def validate_words(words, duration):
         start,end=float(w['start']),float(w['end']);text=str(w.get('word','')).strip()
         if not text or not all(math.isfinite(x) for x in (start,end)) or start<previous or end<=start or end>duration+.05:
             raise ValueError('Words require ordered source-time boundaries inside the media')
-        output.append({'word':text,'start':start,'end':end,'probability':w.get('probability')});previous=start
+        output.append({'word':text,'start':start,'end':end,'probability':w.get('probability'),'id':str(w.get('id') or hashlib.sha256((str(len(output))+'|'+str(start)+'|'+str(end)+'|'+text).encode()).hexdigest()[:16])});previous=start
     return output
 
 
 def subtitle_cues(project):
     media={m['id']:m for m in project.get('media',[])};cues=[]
     for track in project.get('tracks',[]):
-        if track.get('muted'):continue
+        if track.get('muted') and track['kind']=='video':continue
         for c in track['clips']:
-            if not c.get('subtitles') or c.get('muted'):continue
+            if not c.get('subtitles'):continue
             for w in media.get(c['mediaId'],{}).get('transcript',{}).get('words',[]):
                 low,high=max(c['in'],w['start']),min(c['out'],w['end'])
                 if high>low:
                     cues.append({'start':c['start']+speed_map.timeline_time(c,low),'end':c['start']+speed_map.timeline_time(c,high),'text':w['word']})
+    cues += [{'start':c['start'],'end':c['end'],'text':c['text']} for c in __import__('captions').timeline(project)]
     return sorted(cues,key=lambda w:w['start'])
 
 

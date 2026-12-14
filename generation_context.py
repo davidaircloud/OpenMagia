@@ -10,7 +10,7 @@ def metadata(media, project=None):
     saved=copy.deepcopy(media.get('generation') or {})
     scene=next((s for s in (project or {}).get('scenes',[]) if s.get('id')==media.get('scene_id')),None)
     if scene:
-        for key,value in {'prompt':scene.get('prompt',''),'params':scene.get('params') or {},'type':scene.get('generation_type','video'),'prompt_skill_id':scene.get('prompt_skill_id'),'style_profile':scene.get('style_profile') or {},'music_context':scene.get('music_context') or {},'original_prompt':scene.get('original_prompt') or scene.get('prompt','')}.items():saved.setdefault(key,copy.deepcopy(value))
+        for key,value in {'prompt':scene.get('prompt',''),'params':scene.get('params') or {},'type':scene.get('generation_type','video'),'prompt_skill_id':scene.get('prompt_skill_id'),'style_profile':scene.get('style_profile') or {},'music_context':scene.get('music_context') or {},'original_prompt':scene.get('original_prompt') or scene.get('prompt',''),'production':scene.get('production') or {},'reference_media_ids':scene.get('reference_media_ids') or [],'source_media_id':scene.get('source_media_id')}.items():saved.setdefault(key,copy.deepcopy(value))
     params=saved.get('params') or {}
     saved.setdefault('lyrics',params.get('lyrics',''))
     return saved

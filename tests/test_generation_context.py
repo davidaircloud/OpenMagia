@@ -28,9 +28,18 @@ class IntegratedChat(test_magia_chat.ChatEdits):
         self.assertIn('cool atmospheric',result['music_brief']['prompt']);self.assertIn('Cold winter snow',result['music_brief']['prompt'])
         self.assertEqual(result['music_brief']['source_media_ids'],['m']);self.assertEqual(result['music_brief']['target_seconds'],4);self.assertEqual(before,self.project)
 
+    def test_audio_only_captions_offer_visual_planning_without_edits(self):
+        self.project['media'][0].update(kind='audio',generation={'type':'music','params':{'instrumental':True}});self.project['tracks'][0]['kind']='audio'
+        before=copy.deepcopy(self.project)
+        for message in ('Add subtitles.','Use the saved song lyrics as captions.'):
+            result=self.chat(message);self.assertNotIn('proposal',result);self.assertIn('instrumental',result['reply']);self.assertEqual(result['suggestions'][0]['workspace'],'storyboard')
+        self.assertEqual(self.project,before)
+
     def test_saved_lyrics_caption_plan_and_reset_are_reviewed(self):
         self.project['media'][0].update(kind='audio',generation={'type':'music','prompt':'Warm piano','params':{'lyrics':'[Verse]\nHello world'}})
         self.project['tracks'][0]['kind']='audio'
+        self.project['media'].append({'id':'picture','kind':'image','name':'Picture','duration':4})
+        self.project['tracks'].append({'id':'V-picture','kind':'video','clips':[{'id':'picture-clip','mediaId':'picture','start':0,'in':0,'out':4}]})
         before=copy.deepcopy(self.project)
         result=self.chat('Use the saved song lyrics as captions.')
         proposal=result['proposal'];self.assertEqual(proposal['tasks'][0]['action'],'align-lyrics');self.assertEqual(self.project,before)

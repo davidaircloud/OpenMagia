@@ -131,7 +131,7 @@ class InspectorTools(unittest.TestCase):
         self.reset(proposal['id']);self.assertEqual(self.project['media'][0]['name'],'Beach')
 
     def test_tools_describe_every_inspector_tab(self):
-        self.assertEqual(set(tools.catalog()['panels']),{'clip','transform','color','animate','transitions','effects'})
+        self.assertEqual(set(tools.catalog()['panels']),{'clip','captions','transform','color','animate','transitions','effects'})
         for name in ('get_inspector_tools','inspect_clip','propose_inspector_edit','propose_color_grade','propose_clip_transform','propose_clip_animation','propose_clip_transitions','propose_clip_effects','propose_speed_ramp','propose_audio_adjustments','import_color_lut','render_color_preview','edit_subtitle_words','export_subtitles'):
             self.assertIn(name,openmagia_mcp.SCHEMAS)
         self.assertEqual(openmagia_mcp.SCHEMAS['propose_color_grade'][2]['adjustments']['properties']['color'],tools.FIELDS['color'])

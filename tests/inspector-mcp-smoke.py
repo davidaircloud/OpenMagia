@@ -27,7 +27,7 @@ def wait_job(job):
     raise AssertionError('Timed out')
 
 try:
-    catalog=tool('get_inspector_tools');assert set(catalog['panels'])=={'clip','transform','color','animate','transitions','effects'}
+    catalog=tool('get_inspector_tools');assert set(catalog['panels'])=={'clip','captions','transform','color','animate','transitions','effects'}
     before=tool('inspect_clip',{'project':'test','clip_id':'c'})
     cube='LUT_3D_SIZE 2\n'+'\n'.join(f'{r} {g} {b}' for b in (0,1) for g in (0,1) for r in (0,1))
     lut=tool('import_color_lut',{'project':'test','name':'Identity','text':cube})

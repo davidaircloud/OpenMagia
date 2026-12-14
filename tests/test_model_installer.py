@@ -114,6 +114,16 @@ class ModelInstallerTests(unittest.TestCase):
         self.assertEqual(server.model_installs["formatter"]["status"], "current")
         self.assertIn("latest", server.model_installs["formatter"]["message"])
 
+    def test_fastvideo_update_reports_supported_pin_instead_of_latest(self):
+        with mock.patch.object(server.fast_video, "install"), \
+             mock.patch.object(server, "active_job", None), \
+             mock.patch.object(server, "queue", []):
+            server.install_model_component("fastvideo", update=True)
+        result=server.model_installs["fastvideo"]
+        self.assertEqual(result["status"], "current")
+        self.assertIn(server.fast_video.REVISION[:12], result["message"])
+        self.assertIn("does not track", result["message"])
+
     def test_update_identity_ignores_cache_timestamp_changes(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder); metadata = root / "addons/models/qwen2.5-7b/.cache/huggingface/download"

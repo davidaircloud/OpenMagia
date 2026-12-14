@@ -23,6 +23,37 @@ class ChatEdits(unittest.TestCase):
     def apply(self,proposal):return magia_chat.handle(self.app,'chat-apply',{'project':'test','id':proposal['id']})
     def reset(self,identifier=None,all=False):return magia_chat.handle(self.app,'chat-reset',{'project':'test','id':identifier,'all':all})
 
+    def test_all_videos_caption_request_overrides_selection_and_applies_to_timeline(self):
+        import captions
+        self.project['canvas']={'width':320,'height':180}
+        for i in range(2,5):
+            self.project['tracks'][0]['clips'].append({**self.project['tracks'][0]['clips'][0],'id':'c'+str(i),'start':4*(i-1)})
+        self.project['productionBoard']={'scenes':[{'id':'unrelated','prompt':'Unrelated storyboard'}]}
+        before=copy.deepcopy(self.project['productionBoard'])
+        with patch('caption_copy.suggest',return_value=['One.','Two.','Three.','Four.']) as model:
+            result=self.chat('add suggested captions to all videos',workspace='timeline')
+        self.assertEqual(len(model.call_args[0][1]),4)
+        self.assertEqual(len(result['proposal']['summary']),4)
+        self.assertEqual(result['proposal']['label'],'Add on-screen text')
+        self.assertEqual(result['proposal']['summary'][0]['changes'],['On-screen text: “One.”'])
+        self.apply(result['proposal'])
+        cues=captions.timeline(self.project)
+        self.assertEqual([c['text'] for c in cues],['One.','Two.','Three.','Four.'])
+        self.assertEqual([c['start'] for c in cues],[0,4,8,12])
+        self.assertEqual(self.project['productionBoard'],before)
+
+    def test_add_media_in_sequence_proposes_and_applies_without_generation(self):
+        self.project['media'].append({'id':'second','name':'Second video','kind':'video','duration':2})
+        original=copy.deepcopy(self.project)
+        result=self.chat('Add all videos from Media to the timeline in sequence',workspace='timeline')
+        self.assertEqual(self.project,original)
+        self.assertEqual(result['proposal']['label'],'Add media sequence')
+        self.apply(result['proposal'])
+        clips=self.project['tracks'][0]['clips']
+        self.assertEqual([(c['mediaId'],c['start'],c['out']) for c in clips],[('m',0,4),('m',4,4),('second',8,2)])
+        self.reset(result['proposal']['id'])
+        self.assertEqual(self.project['tracks'],original['tracks'])
+
     def test_help_is_read_only_and_suggests_real_capabilities(self):
         result=self.chat('What can you do?');self.assertNotIn('proposal',result);self.assertIn('suggestions',result);self.assertEqual(self.project,self.original);self.assertFalse(self.saved)
 

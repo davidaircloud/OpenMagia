@@ -6,6 +6,7 @@ generation (which feeds clips into the base track), and exports the timeline
 to a single MP4 via the NLE compositor (nle.py).
 """
 import ace_music
+import copy
 import atexit
 import continuity_repair
 import qwen_image
@@ -971,12 +972,23 @@ def formatter_model_available(model_path):
 
 def magia_model_available():
     import magia_connection
+    import urllib.parse
+    settings=magia_connection.read();host=urllib.parse.urlparse(settings.get('endpoint','')).hostname
+    local=settings.get('mode')!='endpoint' or host in ('localhost','127.0.0.1','::1')
+    if local and (globals().get('active_job') or globals().get('sheet_active')):return False
     return magia_connection.available(sys.modules[__name__])
 
 
 def run_magia_model(cmd,timeout=60):
-    import magia_connection
-    return magia_connection.run(sys.modules[__name__],cmd,timeout)
+    import magia_connection,urllib.parse
+    settings=magia_connection.read();host=urllib.parse.urlparse(settings.get('endpoint','')).hostname
+    local=settings.get('mode')!='endpoint' or host in ('localhost','127.0.0.1','::1')
+    if not local:return magia_connection.run(sys.modules[__name__],cmd,timeout)
+    # Admission shares the generation lock: a model already planning must finish
+    # before a new image/video/music worker can start, and vice versa.
+    with job_lock:
+        if active_job or sheet_active:raise ValueError('Local planning yields while generation is running')
+        return magia_connection.run(sys.modules[__name__],cmd,timeout)
 
 
 def formatter_available():
@@ -1752,7 +1764,7 @@ def install_model_component(component, update=False):
             if active_job or queue:
                 raise ValueError("Wait for generation to finish before installing FastVideo.")
             fast_video.install(lambda message: model_installs.update({component: {"status":"running", "message":message}}))
-            model_installs[component] = {"status":"current" if update else "ready", "message":"FastVideo is installed at the reviewed revision."}
+            model_installs[component] = {"status":"current" if update else "ready", "message":"FastVideo is installed at OpenMagia’s supported revision (" + fast_video.REVISION[:12] + "). This check does not track the latest upstream version."}
         except Exception as exc:
             model_installs[component] = {"status":"error", "message":str(exc)}
         return
@@ -1845,7 +1857,7 @@ def install_model_component(component, update=False):
 def push_timeline_undo(project,include_analysis=False,include_names=False):
     slug = project.get("slug") or active_slug()
     stack = undo_stacks.setdefault(slug, [])
-    stack.append(json.loads(json.dumps({"tracks": project.get("tracks", []), "timelineMagia": project.get("timelineMagia"), "magiaChatEdits":project.get("magiaChatEdits"), "subtitle_burn_in":project.get("subtitle_burn_in")})))
+    stack.append(json.loads(json.dumps({"tracks": project.get("tracks", []), "timelineMagia": project.get("timelineMagia"), "magiaChatEdits":project.get("magiaChatEdits"), "subtitle_burn_in":project.get("subtitle_burn_in"),"captionTracks":project.get("captionTracks"),"captionStyle":project.get("captionStyle"),"productionBoard":project.get("productionBoard"),"productionRequests":project.get("productionRequests"),"characters":project.get("characters"),"canvas":project.get("canvas")})))
     if include_names:stack[-1]['mediaNames']={m['id']:m.get('name') for m in project.get('media',[])}
     if include_analysis:stack[-1]['mediaAnalysis']={m['id']:{key:m[key] for key in ('transcript','visual_index') if key in m} for m in project.get('media',[])}
     del stack[:-50]
@@ -1875,6 +1887,14 @@ def undo_timeline(project):
                 else:media.pop(key,None)
     if snapshot.get('subtitle_burn_in') is None:project.pop('subtitle_burn_in',None)
     else:project['subtitle_burn_in']=snapshot['subtitle_burn_in']
+    prior_production_requests=copy.deepcopy(project.get("productionRequests",[]))
+    for key in ("captionTracks","captionStyle","productionBoard","productionRequests","characters","canvas"):
+        if snapshot.get(key) is None:project.pop(key,None)
+        else:project[key]=snapshot[key]
+    cancelled_requests={r['id'] for r in prior_production_requests if r['id'] not in {x['id'] for x in snapshot.get('productionRequests') or []}}
+    if cancelled_requests:
+        import production_service
+        threading.Thread(target=production_service.cancel_scenes,args=(sys.modules[__name__],project['slug'],cancelled_requests),daemon=True).start()
     project["tracks"] = snapshot["tracks"]
     if snapshot.get("timelineMagia") is None:
         project.pop("timelineMagia", None)
@@ -2806,7 +2826,7 @@ def make_magia_storyboard(payload, project, use_model=True):
     skill_direction = str(payload.get("skill_direction") or "").strip()
     manual_skill_id = str(context.get("prompt_skill_id") or "").strip() or None
     detected_style, detected_skill_id, style_used_ai = detect_magia_style_intent(
-        idea, use_model=use_model and not style and not manual_skill_id)
+        idea, use_model=use_model and payload.get("detect_style",True) and not style and not manual_skill_id)
     selected_skill_id = manual_skill_id or detected_skill_id
     catalog_skill = next((item for item in skill_catalog_report().get("skills", [])
                           if item.get("id") == selected_skill_id), None)
@@ -2816,7 +2836,7 @@ def make_magia_storyboard(payload, project, use_model=True):
     if detected_style and not selected_skill_id:
         project_style = (style + " " + detected_style).strip() if style and detected_style.lower() not in style.lower() else detected_style
     split_prompts, used_ai = [], False
-    if use_model and formatter_available():
+    if use_model and magia_model_available():
         exact_seconds = [round(value / FPS, 3) for value in durations]
         instruction = (
             "Act as a creative storyboard writer. Expand one idea into a complete chronological MiniMax H3 story while preserving its subjects, relationships, setting, style, emotional intent, and promised outcome. Return JSON only as "
@@ -2824,7 +2844,7 @@ def make_magia_storyboard(payload, project, use_model=True):
             "Build a clear dramatic arc: establish the situation, develop it through distinct causal beats, deliver the requested emotional turn or climax, and use the final scene to complete the promised outcome with a satisfying closing image. "
             "Be visually inventive with supporting actions, reactions, staging, camera, atmosphere, and sound, but never contradict or replace the user's core idea. Do not divide the user's sentence or merely distribute its words between scenes. "
             "First infer the idea's immutable causal milestones and keep them in order. A character who finds, discovers, meets, or reunites with another must be visibly separated before that encounter; do not show them already together in the opening. Preserve stated emotional chronology exactly: for example, 'sad, then happy to see her' means the subject remains sad before seeing her and becomes happy because the reunion occurs. Never move the outcome into an earlier scene. "
-            "Every scene must stand alone as a complete production-ready shot description, use complete sentences, describe only action that fits its allotted time, and end in a concrete state inherited by the next scene. "
+            "Each scene must advance a distinct action rather than restaging the prior scene. Preserve requested walking or other motion instead of replacing it with a motionless pose. Describe natural background activity appropriate to the setting. Every scene must stand alone as a complete production-ready shot description, use complete sentences, describe only action that fits its allotted time, and end in a concrete state inherited by the next scene. "
             "Scene 2 onward must begin from the exact prior final frame and preserve identity, wardrobe, props, positions, screen direction, lighting, weather, text, and audio continuity. "
             "Do not mention these instructions, JSON, scene planning, or unavailable references inside a scene.\n"
             f"CAST: {', '.join(character_names) or 'none supplied'}\nREFERENCES: {', '.join(reference_names) or 'none supplied'}\n"
@@ -2833,7 +2853,7 @@ def make_magia_storyboard(payload, project, use_model=True):
         cmd = [FORMATTER_BIN, "-m", FORMATTER_MODEL, "-p", instruction, "-n", "6000", "--temp", "0.25", "--seed", "0",
                "--no-display-prompt", "--log-disable", "--single-turn", "--simple-io"]
         try:
-            run = run_formatter_command(cmd, timeout=240)
+            run = run_magia_model(cmd, timeout=60)
             raw = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", run.stdout)
             data = _last_json_object(raw)
             candidate = data.get("scenes") if isinstance(data, dict) else None
@@ -5215,7 +5235,7 @@ def run_music_job(scene_id, project):
             m["status"] = "ready"
             seconds = float(result.get("seconds") or info.get("duration") or 0.0)
             track = next((t for t in project["tracks"] if t.get("kind") == "audio"), None)
-            if track is not None and seconds > 0:
+            if track is not None and seconds > 0 and not scene.get("production_candidate"):
                 start = timeline_end(project, track["id"])
                 clip = {"id": uuid.uuid4().hex[:10], "mediaId": m["id"], "start": start,
                         "in": 0.0, "out": seconds, "muted": False, "sceneId": scene_id}
@@ -5250,6 +5270,7 @@ def run_music_job(scene_id, project):
             if active_job == scene_id:
                 active_job = None
             pump_queue(load_project_slug(project["slug"]))
+        pump_sheet_queue(load_project_slug(project["slug"]))
 
 
 def run_dedicated_image_job(scene_id, project):
@@ -5278,6 +5299,8 @@ def run_dedicated_image_job(scene_id, project):
         if code or not output.is_file():
             detail = output.with_suffix(".log").read_text()[-1800:]
             raise RuntimeError("Image generation failed: " + detail)
+        import production_service
+        production_service.normalise_generated_image(sys.modules[__name__],scene,output)
         with lock:
             latest = load_project_slug(project["slug"])
             stored = next(s for s in latest["scenes"] if s["id"] == scene_id)
@@ -5286,7 +5309,7 @@ def run_dedicated_image_job(scene_id, project):
                 media = add_media(latest, output, stored["name"], "image", "generated")
                 media["scene_id"] = scene_id
             media.update({"src": str(output.relative_to(pdir)), "kind": "image", "status": "ready",
-                "duration": 0, "hasAudio": False, "w": stored["params"]["width"], "h": stored["params"]["height"],
+                "duration": 0, "hasAudio": False, "w": (stored.get("image_canvas") or stored["params"])["width"], "h": (stored.get("image_canvas") or stored["params"])["height"],
                 "thumb": f"/media/gen-{scene_id}.png"})
             media["generation"] = {"model": module.MODEL_ID, "prompt": stored["prompt"], "type": "image", "params": stored["params"]}
             stored.update({"status": "ready", "error": None, "mediaId": media["id"], "media": media_url(media)})
@@ -5304,6 +5327,7 @@ def run_dedicated_image_job(scene_id, project):
         active_job = None
         progress.pop(scene_id, None)
         pump_queue(load_project_slug(project["slug"]))
+        pump_sheet_queue(load_project_slug(project["slug"]))
 
 
 def run_job(scene_id, project):
@@ -5391,6 +5415,13 @@ def run_job(scene_id, project):
                 stored["prompt"] = prompt
                 stored["warning"] = f"CUT timing was fitted automatically to {stored.get('params', {}).get('frames', 56) / FPS:.2f} seconds."
             stored["execution_prompt"] = prompt
+            stored["execution_references"] = [
+                {"role": item.get("kind", "character_reference"), "name": item.get("name", ""),
+                 "paths": [str(path) for path in item.get("paths", [])]}
+                for item in generation_refs] if ref2va else []
+            actual_anchor = chain_frame or (chars[0]["paths"][0] if not ref2va and chars else None)
+            stored["execution_anchor"] = str(actual_anchor) if actual_anchor else None
+            stored["execution_reference_mode"] = "ref2va" if ref2va and generation_refs else "i2va" if chain_frame or chars else "t2va"
             stored["formatter_model"] = FORMATTER_MODEL_ID or (Path(FORMATTER_MODEL).name if formatter_available() else "deterministic")
             if stored.get("prompt_skill_id"):
                 stored["skill_compilation"] = compile_skill_contract(stored["prompt_skill_id"])
@@ -5499,8 +5530,11 @@ def run_job(scene_id, project):
                 capture_output=True, text=True)
             if stripped.returncode == 0 and silent_out.exists():
                 silent_out.replace(out)
+        if is_image and scene.get('image_canvas'):
+            import production_service
+            production_service.normalise_generated_image(sys.modules[__name__],scene,out)
         # register as media + a clip on the base track at the end
-        info = nle.probe(out) if not is_image else {"duration": 0, "w": scene["params"]["width"], "h": scene["params"]["height"], "hasAudio": False}
+        info = nle.probe(out) if not is_image else {"duration": 0, "w": (scene.get("image_canvas") or scene["params"])["width"], "h": (scene.get("image_canvas") or scene["params"])["height"], "hasAudio": False}
         thumb_url = None
         first_url = last_url = None
         tdir = pdir / "media" / "thumbs"
@@ -5557,7 +5591,7 @@ def run_job(scene_id, project):
             scene["status"] = "ready"
             scene.pop("error", None)
             scene["mediaId"] = m["id"]
-            if not is_image:
+            if not is_image and not scene.get("production_candidate"):
                 start = timeline_end(project, BASE_TRACK)
                 clip = {"id": uuid.uuid4().hex[:10], "mediaId": m["id"], "start": start,
                         "in": 0.0, "out": info["duration"], "zoom": 1.0,
@@ -5604,6 +5638,7 @@ def run_job(scene_id, project):
         scene_proc = None
         active_job = None
         pump_queue(load_project_slug(project["slug"]))
+        pump_sheet_queue(load_project_slug(project["slug"]))
 
 
 def run_job_guarded(scene_id, project):
@@ -5669,13 +5704,13 @@ def cancel_scene_tree(scene_id):
 
 def pump_queue(project):
     global active_job, active_job_since
-    if active_job is not None or not queue:
-        return
-    scene_id = queue.pop(0)
-    active_job = scene_id
-    active_job_since = time.time()
-    threading.Thread(target=run_job_guarded, args=(scene_id, project), daemon=True).start()
-
+    with job_lock:
+        if active_job is not None or sheet_active is not None or not queue:
+            return
+        scene_id = queue.pop(0)
+        active_job = scene_id
+        active_job_since = time.time()
+        threading.Thread(target=run_job_guarded, args=(scene_id, project), daemon=True).start()
 
 def enqueue(scene_id, project):
     global active_job
@@ -5719,6 +5754,7 @@ def recover_queue(project):
     authoritative generation order.
     """
     global active_job, active_job_since
+    import production_service
     with job_lock:
         if active_job is not None:
             # A live job is one whose scene is actually "running" (music keeps it
@@ -5740,6 +5776,11 @@ def recover_queue(project):
             # A snapshot from before this lock can resurrect a finished sheet.
             latest = load_project_slug(project["slug"])
             for scene in latest.get("scenes", []):
+                if scene.get('production') and scene.get('status')=='running':
+                    scene.update(status='error',error='Generation was interrupted. Review the candidate and retry explicitly.')
+                    for media in latest.get('media',[]):
+                        if media.get('scene_id')==scene['id']:media.update(status='error',error=scene['error'])
+                    changed=True
                 if scene.get("status") not in ("queued", "running"):
                     continue
                 persisted.append(scene["id"])
@@ -5772,6 +5813,7 @@ def recover_queue(project):
             pump_queue(latest)
         if sheet_queue and sheet_active is None:
             pump_sheet_queue(latest)
+    production_service.recover_pending(sys.modules[__name__],latest)
 
 
 def run_sheet_job(sheet_id, project):
@@ -5902,16 +5944,17 @@ def run_sheet_job(sheet_id, project):
         sheet_proc = None
         sheet_active = None
         pump_sheet_queue(load_project_slug(project["slug"]))
+        pump_queue(load_project_slug(project["slug"]))
 
 
 def pump_sheet_queue(project):
     global sheet_active
-    if sheet_active is not None or not sheet_queue:
-        return
-    sid = sheet_queue.pop(0)
-    sheet_active = sid
-    threading.Thread(target=run_sheet_job, args=(sid, project), daemon=True).start()
-
+    with job_lock:
+        if sheet_active is not None or active_job is not None or not sheet_queue:
+            return
+        sid = sheet_queue.pop(0)
+        sheet_active = sid
+        threading.Thread(target=run_sheet_job, args=(sid, project), daemon=True).start()
 
 def enqueue_sheet(sheet_id, project):
     global sheet_active

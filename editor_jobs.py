@@ -61,6 +61,14 @@ def run(job, command, timeout=1800):
         return log.read(1024*1024).decode(errors='replace')
 
 
+def speech_ready(root):
+    python=Path(root)/'addons'/'speech'/'bin'/'python'
+    if not python.is_file():return False
+    try:
+        return subprocess.run([str(python),'-c','import faster_whisper, av, ctranslate2'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10).returncode==0
+    except (OSError,subprocess.TimeoutExpired):return False
+
+
 def install_speech(root, job):
     target=Path(root)/'addons'/'speech'
     if not (target/'bin'/'python').exists():

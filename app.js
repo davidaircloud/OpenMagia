@@ -1,3 +1,4 @@
+let magiaWorkspace='timeline';
 const savedTheme=localStorage.getItem('openmagiaTheme')||'dark';document.documentElement.dataset.theme=['dark','light','studio'].includes(savedTheme)?savedTheme:'dark';
 /* OpenMagia NLE — app.js
    Browser video editor: canvas playback compositor, multi-track timeline,
@@ -50,6 +51,7 @@ let assetLibraryRequest = 0;
 let dragTrack = null;
 let inspectorTab = 'inspect';
 let inspectorClipTab = 'clip';
+const expandedTextStyles=new Set();
 let effectPreviewRaf = 0;
 let activePromptSkill = null;
 let selectedPickerItem = null;
@@ -134,6 +136,7 @@ async function api(path, opts = {}) {
 
 const colorPreviews=new Map();
 let lastProjectResponse = null;
+let timelineEditPending = 0;
 async function refresh(force = false) {
   // Mutations that must verify newly persisted state cannot reuse a GET that
   // began before the mutation. Wait for that stale request, then issue a new
@@ -144,13 +147,14 @@ async function refresh(force = false) {
   }
   refreshPromise=(async()=>{try {
     const mutationEpochAtStart=clipMutationEpoch;
-    const inspectorWasBusy=inspectorControlActive||clipSavePending>0;
+    const inspectorWasBusy=inspectorControlActive||clipSavePending>0||timelineEditPending>0||!!dragMedia;
     const s = await api('/api/state');
     // A response requested before or during an inspector mutation may contain
     // the previous clip value. Never allow it to replace the live preview.
-    if(inspectorWasBusy||inspectorControlActive||clipSavePending>0||mutationEpochAtStart!==clipMutationEpoch)return;
+    if(inspectorWasBusy||inspectorControlActive||clipSavePending>0||timelineEditPending>0||dragMedia||mutationEpochAtStart!==clipMutationEpoch)return;
     // A skill catalog problem must never prevent the editor from loading.
     await loadSkillCatalog();
+    if(inspectorControlActive||clipSavePending>0||timelineEditPending>0||dragMedia||mutationEpochAtStart!==clipMutationEpoch)return;
     engine = s.engine || {}; delete s.engine;
     const snapshot = JSON.stringify(s);
     if (!force && state && lastProjectResponse === snapshot && hubView === 'editor') return;
@@ -229,6 +233,7 @@ function timelineEnd() {
     // NaN, which used to put the empty-state layer over a valid preview.
     if (Number.isFinite(clipEnd) && Number.isFinite(duration) && duration > 0) end = Math.max(end, clipEnd);
   }
+  for(const cue of captionView.cues)end=Math.max(end,cue.end);
   return end;
 }
 function hasVisualTimelineContent() {
@@ -246,7 +251,7 @@ function niceStep(min) { const s = [0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60
 function timelineCanvasEnd() {
   const scroll=$('#tlScroll'),viewportSeconds=Math.max(1,((scroll&&scroll.clientWidth)||900)-LANE_OFFSET)/pxPerSec;
   const breathingRoom=Math.max(10,viewportSeconds*.5);
-  timelineViewSeconds=Math.max(timelineViewSeconds,30,viewportSeconds*2,timelineEnd()+breathingRoom);
+  timelineViewSeconds=Math.max(timelineViewSeconds,30,viewportSeconds*2,timelineEnd()+breathingRoom+((typeof productionView!=='undefined'&&productionView.data?.requests)||[]).filter(r=>['queued','running','approved','awaiting review'].includes(r.status)).reduce((total,r)=>total+(r.shots||[]).reduce((sum,s)=>sum+(s.seconds||3),0),0));
   return timelineViewSeconds;
 }
 function extendTimelineCanvas() {
@@ -537,7 +542,7 @@ function drawFrame(t) {
   if (base) drawBaseTrack(ctx, base, t);
   for (let i = vtracks.length - 1; i >= 0; i--) if (vtracks[i] !== base) drawOverlayTrack(ctx, vtracks[i], t);
   renderPreviewTransform();
-  drawSubtitles(ctx,t);
+  drawSubtitles(ctx,t);renderCaptionHandle();
 }
 
 function previewTransformGeometry(c) {
@@ -566,7 +571,39 @@ function bindInspectorNavigation(){
  const update=()=>root.style.setProperty('--inspector-primary-tabs-height',tabs.getBoundingClientRect().height+'px');update();
  if('ResizeObserver' in window){const observer=new ResizeObserver(update);observer.observe(tabs);}else window.addEventListener('resize',update);
 }
+function previewCaptionRect(cue){
+ const canvas=$('#preview').getBoundingClientRect(),bounds=cue.renderedImage?.captionBounds;
+ if(!bounds)return null;
+ return {left:canvas.left+bounds.left/state.canvas.width*canvas.width,top:canvas.top+bounds.top/state.canvas.height*canvas.height,width:(bounds.right-bounds.left)/state.canvas.width*canvas.width,height:(bounds.bottom-bounds.top)/state.canvas.height*canvas.height};
+}
+function selectFromPreview(event){
+ if(event.button!==0||!state)return;
+ // Resize handles remain draggable even when the source extends beyond the canvas.
+ if(event.target.closest('.previewHandle'))return;
+ const canvas=$('#preview').getBoundingClientRect(),stage=$('#previewStage').getBoundingClientRect();
+ const contains=rect=>rect&&event.clientX>=rect.left&&event.clientX<=rect.left+rect.width&&event.clientY>=rect.top&&event.clientY<=rect.top+rect.height;
+ let hit=null;
+ if(contains(canvas)){
+  if(event.target.closest('#captionDragHandle')&&sel?.type==='caption')return;
+  const caption=[...captionView.cues].reverse().find(cue=>cue.start<=playTime&&playTime<cue.end&&contains(previewCaptionRect(cue)));
+  if(caption)hit={type:'caption',id:caption.id};
+  if(!hit)for(const track of state.tracks.filter(track=>track.kind==='video'&&!track.muted)){
+   const clip=[...track.clips].reverse().find(clip=>{
+    if(playTime<clip.start||playTime>=clip.start+clipDuration(clip))return false;
+    const g=previewTransformGeometry(clip);return g&&contains({left:stage.left+g.left,top:stage.top+g.top,width:g.width,height:g.height});
+   });
+   if(clip){hit={type:'clip',id:clip.id};break;}
+  }
+ }
+ if(hit&&sel?.type===hit.type&&sel.id===hit.id)return;
+ event.preventDefault();event.stopPropagation();
+ selectedKeyframe=null;selectedTransition=null;
+ if(playing)pause();select(hit);
+}
+
 function bindPreviewTransform(){
+  $('#previewStage').addEventListener('pointerdown',selectFromPreview,true);
+  $('#previewWrap').addEventListener('pointerdown',event=>{if(event.target===$('#previewWrap')){selectedKeyframe=null;selectedTransition=null;select(null);}});
   const box=$('#previewTransform');if(!box)return;
   box.addEventListener('pointerdown',e=>{
     if(e.button!==0)return;const c=selectedPreviewClip(),g=c&&previewTransformGeometry(c);if(!c||!g)return;
@@ -729,7 +766,7 @@ function tick() {
     updateTimecode();
   } catch (e) { console.error('tick', e); }
 }
-function updatePlayhead() { $('#playhead').style.left = (LANE_OFFSET + playTime * pxPerSec) + 'px'; }
+function updatePlayhead() { const x=(LANE_OFFSET + playTime * pxPerSec)+'px';$('#playhead').style.left=x;const hit=$('#tlRuler .phhit');if(hit)hit.style.left=x; }
 function updateTimecode() { $('#timecode').innerHTML = fmtTime(playTime) + ' <small>/ ' + fmtTime(timelineEnd()) + '</small>'; }
 function drawNow() { drawFrame(playTime); updateAudio(playTime); updatePlayhead(); updateTimecode(); }
 
@@ -816,9 +853,11 @@ function seekTo(t) { playTime = clamp(t, 0, timelineEnd()); activeAudioIds.clear
 /* ---------------- timeline render ---------------- */
 let timelineRenderKey='';
 function renderTimeline() {
+  if(timelineEditPending||dragMedia)return;
+  ensureCaptionManifest();ensureProductionView();
   const total = timelineCanvasEnd();
-  const key=JSON.stringify({slug:state.slug,tracks:state.tracks,media:state.media.map(m=>[m.id,m.src,m.thumb,m.duration]),pxPerSec,LANE_OFFSET,selectedKeyframe,selectedTransition,timelineViewSeconds});
-  if(key===timelineRenderKey){updatePlayhead();return;}timelineRenderKey=key;
+  const key=JSON.stringify({slug:state.slug,tracks:state.tracks,media:state.media.map(m=>[m.id,m.src,m.thumb,m.duration]),pxPerSec,LANE_OFFSET,selectedKeyframe,selectedTransition,timelineViewSeconds,captions:captionView.cues});
+  if(key===timelineRenderKey){renderProductionBoard();updatePlayhead();return;}timelineRenderKey=key;
   if(timelinePreviewObserver)timelinePreviewObserver.disconnect();
   const body = $('#tlBody');
   const width = LANE_OFFSET + total * pxPerSec + 120;
@@ -840,6 +879,7 @@ function renderTimeline() {
 
   // rows
   const rows = $('#tlRows'); rows.innerHTML = '';
+  renderCaptionLanes(rows);
   for (const tr of state.tracks) {
     const hasTransform = tr.kind === 'video' && tr.clips.some(clipHasAnimation);
     const hasAudioAutomation=tr.kind==='audio'&&tr.clips.some(c=>c.audioFade&&((+c.audioFade.in||0)>0||(+c.audioFade.out||0)>0));
@@ -894,7 +934,28 @@ function renderTimeline() {
     });
     row.appendChild(lane); rows.appendChild(row);
   }
-  updatePlayhead();
+  renderProductionPending(rows);
+  $('#playhead').onpointerdown=onPlayheadDown;
+  updatePlayhead();scheduleTimelineConnections();
+}
+
+let timelineConnectionFrame=0;
+function scheduleTimelineConnections(){
+ if(timelineConnectionFrame)return;
+ timelineConnectionFrame=requestAnimationFrame(()=>{timelineConnectionFrame=0;renderTimelineConnections();});
+}
+function renderTimelineConnections(){
+ const body=$('#tlBody');if(!body||!state)return;
+ let svg=$('#timelineConnections');
+ if(!svg){svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.id='timelineConnections';svg.setAttribute('aria-hidden','true');body.appendChild(svg);}
+ svg.replaceChildren();const origin=body.getBoundingClientRect();
+ const connect=(child,owner,active)=>{
+  if(!child||!owner)return;const a=child.getBoundingClientRect(),b=owner.getBoundingClientRect();
+  const above=a.top<b.top,x=a.left-origin.left+2,y=(above?a.bottom:a.top)-origin.top,end=(above?b.top:b.bottom)-origin.top;
+  const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',`M ${x} ${y} V ${end} H ${b.left-origin.left+2}`);path.classList.toggle('active',!!active);svg.appendChild(path);
+ };
+ for(const child of body.querySelectorAll('.captionCue[data-owner-clip]'))connect(child,clipElById(child.dataset.ownerClip),sel?.id===child.dataset.caption||sel?.id===child.dataset.ownerClip);
+ for(const track of state.tracks)for(const clip of track.clips)if(clip.audioClipId)connect(clipElById(clip.audioClipId),clipElById(clip.id),sel?.id===clip.id||sel?.id===clip.audioClipId);
 }
 
 function beginLaneHeaderResize(e){
@@ -935,15 +996,17 @@ function onTrackDown(e, tr, row) {
 
 async function waveformPeaks(m) {
   if (!m) return [];
-  if (waveformCache[m.id]) return waveformCache[m.id];
-  waveformCache[m.id] = (async () => {
+  const key=state.slug+':'+m.id+':'+(m.asset_uid||m.src);
+  if (waveformCache[key]) return waveformCache[key];
+  waveformCache[key] = (async () => {
     try {
+      if(m.kind==='video')return await editorTool('waveform',{media_id:m.id});
       const response=await fetch(mediaUrl(m)),buffer=await response.arrayBuffer(),Ctor=window.AudioContext||window.webkitAudioContext;
       if(!Ctor)return null;if(!audioContext)audioContext=new Ctor();const decoded=await audioContext.decodeAudioData(buffer.slice(0)),channels=Array.from({length:decoded.numberOfChannels},(_,i)=>decoded.getChannelData(i)),count=Math.max(320,Math.min(2400,Math.ceil(decoded.duration*48))),peaks=[];
       for(let i=0;i<count;i++){const from=Math.floor(i*decoded.length/count),to=Math.max(from+1,Math.floor((i+1)*decoded.length/count));let peak=0;for(const data of channels)for(let p=from;p<to;p+=Math.max(1,Math.floor((to-from)/18)))peak=Math.max(peak,Math.abs(data[p]||0));peaks.push(peak);}
       return {peaks,duration:decoded.duration};
     }catch(error){console.warn('Waveform decode failed',error);return null;}
-  })();return waveformCache[m.id];
+  })();return waveformCache[key];
 }
 async function renderWaveform(container,m,c){
   const waveform=await waveformPeaks(m);if(!container.isConnected||!waveform||!waveform.peaks.length)return;const peaks=waveform.peaks,duration=Math.max(.001,+waveform.duration||+m.duration||c.out),from=clamp(c.in/duration,0,1),to=clamp(c.out/duration,from,1),start=Math.floor(from*peaks.length),end=Math.max(start+1,Math.ceil(to*peaks.length)),visible=peaks.slice(start,end),bars=Math.min(180,visible.length),svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox',`0 0 ${bars*3} 40`);svg.setAttribute('preserveAspectRatio','none');
@@ -1017,6 +1080,11 @@ function renderClip(tr, c) {
 
   if (transitionItems(c).some(x=>x.enabled!==false)) { const b = div('trbadge'); el.appendChild(b); }
   if (c.muted) { const mf = div('mflag'); mf.textContent = 'M'; el.appendChild(mf); }
+  if(tr.kind==='video'&&m?.hasAudio&&!c.detached){
+    const wave=div('wave videoWave');wave.title='Embedded audio';el.appendChild(wave);
+    if(c.muted)wave.classList.add('mutedWave');
+    renderWaveform(wave,m,c);
+  }
   const body = div('body');
   if (tr.kind === 'audio') {
     const w = div('wave'); body.appendChild(w); renderWaveform(w,m,c);
@@ -1076,7 +1144,7 @@ function renderClip(tr, c) {
 
 function onTransitionKeyframeDown(e,c,transitionId,diamond){
   const items=transitionItems(c).map(x=>({...x})),item=items.find(x=>x.id===transitionId);if(!item)return;
-  e.preventDefault();e.stopPropagation();selectedTransition={clipId:c.id,transitionId};selectedKeyframe=null;inspectorClipTab='transitions';select({type:'clip',id:c.id});diamond.classList.add('selected');
+  e.preventDefault();e.stopPropagation();selectedTransition={clipId:c.id,transitionId};selectedKeyframe=null;inspectorClipTab='animate';select({type:'clip',id:c.id});diamond.classList.add('selected');
   const rail=diamond.closest('.transitionRail'),clip=diamond.closest('.clip'),clipDur=Math.max(.05,clipDuration(c)),edge=item.edge||'start';
   playTime=c.start+(edge==='end'?clipDur-item.dur/2:item.dur/2);drawNow();
   const dragWidth=Math.max(24,(clip&&clip.getBoundingClientRect().width)||rail.getBoundingClientRect().width||clipDur*pxPerSec),pointerId=e.pointerId;
@@ -1127,16 +1195,28 @@ function laneTime(clientX, lane) {
   return (clientX - r.left) / pxPerSec;
 }
 
+// Pointer devices can emit several events per display frame. Keep only the
+// latest position and flush it on release so the final edit is never lost.
+function timelinePointerFrames(paint) {
+  let frame=0, latest=null;
+  const flush=()=>{if(frame)cancelAnimationFrame(frame);frame=0;if(latest){const event=latest;latest=null;paint(event);}};
+  return {move:event=>{latest=event;if(!frame)frame=requestAnimationFrame(flush);},flush};
+}
+function beginTimelineEdit(){timelineEditPending++;clipMutationEpoch++;}
+function endTimelineEdit(){timelineEditPending=Math.max(0,timelineEditPending-1);clipMutationEpoch++;}
+
 /* clip move */
 function onClipDown(e, tr, c, el) {
-  if (e.target.classList.contains('trim')) return;
+  if (e.button!==0 || e.target.closest('.trim')) return;
   e.preventDefault();
   selectedKeyframe = null;
   const duration=Math.max(.05,clipDuration(c));
   select({ type: 'clip', id: c.id });
+  beginTimelineEdit();
+  el.classList.add('timelineDragging');
   const startX = e.clientX; const origStart = c.start;
   let targetTrack = tr; let targetLane = el.closest('.tlane'); const sourceRow = targetLane.closest('.tlrow');
-  const move = (ev) => {
+  const frames = timelinePointerFrames((ev) => {
     if (c.keyframes && tr.kind === 'video') {
       $$('.tlrow').forEach(row => {
         const track = state.tracks.find(x => x.id === row.dataset.track);
@@ -1158,25 +1238,29 @@ function onClipDown(e, tr, c, el) {
     const desired=targetTrack.id===tr.id?Math.max(0,origStart+dsec):Math.max(0,laneTime(ev.clientX,targetLane));
     c.start=resolvedClipStart(targetTrack,c.id,desired,duration);
     positionClip(el, c);
-    // Editing a clip never edits transport position. Redraw only so the
-    // fixed playhead immediately shows whatever is now underneath it.
-    drawNow();
-  };
+    // The existing display loop paints the fixed playhead preview. Avoid
+    // a second canvas render for each pointer event.
+  });
+  const move=frames.move;
   const up = async (ev) => {
+    frames.move(ev);frames.flush();
     window.removeEventListener('pointermove', move);
-    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointerup', up);window.removeEventListener('pointercancel',up);
     $$('.tlane.clip-dropzone').forEach(l => l.classList.remove('clip-dropzone'));
     try { await api('/api/clips/' + c.id, { method: 'PUT', body: { start: c.start, trackId: targetTrack.id } }); if (targetTrack.id !== tr.id) toast('Clip moved to ' + targetTrack.name, 'ok'); } catch (err) { toast(err.message, 'err'); }
-    refresh();
+    el.classList.remove('timelineDragging');
+    endTimelineEdit();
+    refresh(true);
   };
   window.addEventListener('pointermove', move);
-  window.addEventListener('pointerup', up);
+  window.addEventListener('pointerup', up);window.addEventListener('pointercancel',up);
 }
-function positionClip(el, c) { el.style.left = (c.start * pxPerSec) + 'px'; }
+function positionClip(el, c) { el.style.left = (c.start * pxPerSec) + 'px';scheduleTimelineConnections(); }
 
 /* trim */
 function onTrimDown(e, tr, c, which) {
   e.preventDefault(); e.stopPropagation();
+  beginTimelineEdit();
   select({ type: 'clip', id: c.id });
   const media = mediaById(c.mediaId);
   const isStill=!!(media&&media.kind==='image');
@@ -1190,7 +1274,7 @@ function onTrimDown(e, tr, c, which) {
   const fixedRight=originalStart+originalDuration;
   const previousEnd=Math.max(0,...(tr.clips||[]).filter(other=>other.id!==c.id&&other.start+(clipDuration(other))<=originalStart+.000001).map(other=>other.start+(clipDuration(other))));
   const startX=e.clientX;
-  const move = (ev) => {
+  const frames=timelinePointerFrames((ev) => {
     const delta=(ev.clientX-startX)/pxPerSec;
     if (which === 'l') {
       if(isStill){
@@ -1212,28 +1296,31 @@ function onTrimDown(e, tr, c, which) {
     }
     positionClip(el, c);
     el.style.width = Math.max(6, (clipDuration(c)) * pxPerSec) + 'px';
-    // Trimming changes the clip only; the transport remains exactly where the
-    // user placed it.
-    drawNow();
-  };
-  const up = async () => {
+    // The display loop refreshes the preview without changing transport time.
+  });
+  const move=frames.move;
+  const up = async (ev) => {
+    frames.move(ev);frames.flush();
     window.removeEventListener('pointermove', move);
-    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointerup', up);window.removeEventListener('pointercancel',up);
     try { await api('/api/clips/' + c.id, { method: 'PUT', body: { start:c.start, in:c.in, out:c.out } }); } catch (err) { toast(err.message, 'err'); }
-    refresh();
+    endTimelineEdit();
+    refresh(true);
   };
   window.addEventListener('pointermove', move);
-  window.addEventListener('pointerup', up);
+  window.addEventListener('pointerup', up);window.addEventListener('pointercancel',up);
 }
 
 /* playhead drag */
 function onPlayheadDown(e) {
-  e.preventDefault();
+  if(e.button!==0)return;
+  e.preventDefault();e.stopPropagation();
+  document.body.classList.add('scrubbing-timeline');
   const ruler = $('#tlRuler');
-  const move = (ev) => { const r = ruler.getBoundingClientRect(); seekTo((ev.clientX - r.left - LANE_OFFSET) / pxPerSec); };
-  const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
-  window.addEventListener('pointermove', move);
-  window.addEventListener('pointerup', up);
+  const frames=timelinePointerFrames(ev=>{const r=ruler.getBoundingClientRect();seekTo((ev.clientX-r.left-LANE_OFFSET)/pxPerSec);});
+  const move=frames.move;
+  const up=ev=>{move(ev);frames.flush();document.body.classList.remove('scrubbing-timeline');window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',up);};
+  window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);window.addEventListener('pointercancel',up);
   move(e);
 }
 function seekFromTimelinePointer(e, lane) {
@@ -1250,10 +1337,13 @@ function select(s) {
   const previousActive=document.activeElement;
   if(changed&&previousActive&&$('#inspector').contains(previousActive))previousActive.blur();
   sel = s;
+  if(changed&&s?.type==='caption')expandedTextStyles.add(state.slug+':'+s.id);
   if(changed)selectedTransition=null;
   $$('.clip').forEach(c => c.classList.remove('sel'));
   $$('.mtile').forEach(c => c.classList.remove('sel'));
   $$('.scene').forEach(c => c.classList.remove('sel'));
+  $$('.captionCue').forEach(c=>c.classList.toggle('sel',s?.type==='caption'&&c.dataset.caption===s.id));
+  $$('.captionOwnerHighlight').forEach(c=>c.classList.remove('captionOwnerHighlight'));
   // Selection is an editing action, not a transport action. The playhead only
   // moves through playback or an explicit seek on the ruler/timeline.
   if (s && s.type === 'clip') { const el = clipElById(s.id); if (el) el.classList.add('sel'); }
@@ -1265,7 +1355,7 @@ function select(s) {
   // A newly selected clip always owns the Inspector immediately. An input in
   // the previous clip must never keep that clip's controls mounted.
   if (changed || !editingInspector) renderInspector();
-  updateDetachAudioTool();
+  updateDetachAudioTool();scheduleTimelineConnections();
   drawNow();
 }
 
@@ -1477,7 +1567,12 @@ function onLaneDrop(e, tr, lane) {
     // Transform/Magia; extracting a frame must never silently create a zoom.
     motion: isImg ? { type: 'none' } : null,
     transition: { type: 'cut', dur: 0 }, muted: false, detached: false };
-  api('/api/clips', { method: 'POST', body: clip }).then(() => { toast('Added ' + m.name + ' to ' + tr.name, 'ok'); refresh(); }).catch(err => toast(err.message, 'err'));
+  const pending={...clip,id:'pending-'+crypto.randomUUID()};
+  beginTimelineEdit();tr.clips.push(pending);lane.appendChild(renderClip(tr,pending));
+  api('/api/clips', { method:'POST', body:clip }).then(saved=>{
+    Object.assign(pending,saved);toast('Added '+m.name+' to '+tr.name,'ok');
+  }).catch(err=>{tr.clips=tr.clips.filter(c=>c!==pending);toast(err.message,'err');})
+    .finally(()=>{endTimelineEdit();refresh(true);});
 }
 
 async function importFiles(files) {
@@ -1509,6 +1604,9 @@ async function deleteMedia(m) {
 
 /* ---------------- inspector ---------------- */
 function renderInspector({preserveScroll=false}={}) {
+  const editingLayer=document.activeElement?.closest('.clipTextLayer');
+  const editingOwner=sel?.type==='clip'?sel.id:sel?.type==='caption'?captionView.cues.find(cue=>cue.id===sel.id)?.owner_clip_id:null;
+  if(editingLayer&&document.activeElement.tagName==='TEXTAREA'&&editingLayer.dataset.clipOwner===editingOwner)return;
   const scroller=$('#rightCol'),previousScroll=preserveScroll&&scroller?scroller.scrollTop:0;
   const body = $('#inspBody'); const hint = $('#inspHint');
   // Background job polling calls renderAll repeatedly. Replacing an actively
@@ -1529,6 +1627,12 @@ function renderInspector({preserveScroll=false}={}) {
   body.className = '';
   body.innerHTML = '';
   if (!sel) { hint.textContent = ''; body.innerHTML = '<div class="insp-empty">Select a <b>clip</b> on the timeline to edit it, or a <b>media</b> item to see its details.</div>'; restoreScroll(); return; }
+  if (sel.type === 'caption') {
+    const cue=captionView.cues.find(cue=>cue.id===sel.id),owner=cue?.owner_clip_id&&findClip(cue.owner_clip_id);
+    if(owner){inspectorClipTab='captions';renderClipInsp(body,hint,owner.id);}
+    else renderCaptionInspector(body,sel.id);
+    restoreScroll();return;
+  }
   if (sel.type === 'media') { renderMediaInsp(body, hint, sel.id); restoreScroll(); return; }
   if (sel.type === 'scene') { renderSceneInsp(body, hint, sel.id); restoreScroll(); return; }
   renderClipInsp(body, hint, sel.id);
@@ -1749,18 +1853,21 @@ function renderClipInsp(body, hint, id) {
   }));
   if(m){identityFields.push(revealMediaField(m));const generation=generationMetadataField(m);if(generation)identityFields.push(generation);}
   const definitions=[
+    ['captions','Captions','<svg viewBox="0 0 24 24"><path d="M4 5h16M12 5v15M7 20h10"/></svg>'],
     ['clip','Clip','<svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM9 4v16M15 4v16M5 9h4M15 9h4M5 15h4M15 15h4"/></svg>'],
     ['transform','Transform','<svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5M8 8l-5-5M16 8l5-5M8 16l-5 5M16 16l5 5"/></svg>'],
     ['color','Color','<svg viewBox="0 0 24 24"><path d="M12 3s6 6.7 6 11a6 6 0 0 1-12 0c0-4.3 6-11 6-11Z"/></svg>'],
-    ['animate','Animate','<svg viewBox="0 0 24 24"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3ZM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z"/></svg>'],
+    ['animate','Animate','<svg viewBox="0 0 24 24"><path d="m5 8-4 4 4 4 4-4-4-4Zm14 0-4 4 4 4 4-4-4-4ZM9 12h6"/></svg>'],
     ['transitions','Transitions','<svg viewBox="0 0 24 24"><path d="M4 6h10M10 3l4 3-4 3M20 18H10M14 15l-4 3 4 3"/></svg>'],
-    ['effects','Effects','<svg viewBox="0 0 24 24"><path d="m15 4 5 5L8 21l-5-5L15 4ZM6 14l5 5M5 4v4M3 6h4M19 15v4M17 17h4"/></svg>']
+    ['effects','Effects','<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg>']
   ];
-  const available=new Set(isAudio?['clip','animate','effects']:['clip','transform',...(isVideo?['color','animate','transitions','effects']:['animate','effects'])]);
+  const available=new Set(isAudio?['clip','animate','effects']:['clip','transform',...(isVideo?['color','animate','effects']:['animate','effects'])]);
+  available.add('captions');
+  if(inspectorClipTab==='transitions')inspectorClipTab='animate';
   if(!available.has(inspectorClipTab))inspectorClipTab='clip';
-  const nav=div('clipInspectorTabs');nav.setAttribute('role','tablist');nav.setAttribute('aria-label','Clip controls');
+  const nav=div('clipInspectorTabs');nav.style.gridTemplateColumns='repeat('+available.size+',minmax(30px,1fr))';nav.setAttribute('role','tablist');nav.setAttribute('aria-label','Clip controls');
   const panels=div('clipInspectorPanels'),panelById={};
-  const activate=(tab,persist=true)=>{if(!available.has(tab))return;inspectorClipTab=tab;$$('[data-clip-tab]',nav).forEach(button=>{const on=button.dataset.clipTab===tab;button.classList.toggle('on',on);button.setAttribute('aria-selected',String(on));button.tabIndex=on?0:-1;});Object.entries(panelById).forEach(([key,panel])=>panel.hidden=key!==tab);if(persist)saveProjectLayout();};
+  const activate=(tab,persist=true)=>{if(tab==='transitions')tab='animate';if(!available.has(tab))return;if(persist&&tab!=='captions'&&sel?.type==='caption'){inspectorClipTab=tab;select({type:'clip',id:c.id});return;}inspectorClipTab=tab;$$('[data-clip-tab]',nav).forEach(button=>{const on=button.dataset.clipTab===tab;button.classList.toggle('on',on);button.setAttribute('aria-selected',String(on));button.tabIndex=on?0:-1;});Object.entries(panelById).forEach(([key,panel])=>panel.hidden=key!==tab);if(persist)saveProjectLayout();};
   definitions.forEach(([key,label,icon])=>{
     if(!available.has(key))return;
     const button=document.createElement('button');button.type='button';button.dataset.clipTab=key;button.title=label;button.setAttribute('aria-label',label);button.setAttribute('role','tab');button.setAttribute('aria-controls','clip-panel-'+key);button.innerHTML=icon;button.addEventListener('click',()=>activate(key));nav.appendChild(button);
@@ -1772,6 +1879,7 @@ function renderClipInsp(body, hint, id) {
   body.prepend(nav);
   body.appendChild(panels);
 
+  panelById.captions.appendChild(captionClipField(c,m));
   const clipPanel=panelById.clip;
   identityFields.forEach(field=>clipPanel.appendChild(field));
   clipPanel.appendChild(appliedEffectsField(c,activate,isAudio));
@@ -1779,6 +1887,23 @@ function renderClipInsp(body, hint, id) {
   clipPanel.appendChild(numField('Trim in', c.in, 0, m ? m.duration : 9999, 0.01, v => putClip(c, { in: Math.min(v, c.out - 0.05) })));
   clipPanel.appendChild(numField('Trim out', c.out, 0, (m && m.kind === 'image') ? Number.POSITIVE_INFINITY : (m ? m.duration : 9999), 0.01, v => putClip(c, { out: Math.max(v, c.in + 0.05) })));
   if(m&&m.kind!=='image'){clipPanel.appendChild(speedField(c));clipPanel.appendChild(subtitleField(c,m));}
+  const linkedCaptions=captionView.cues.filter(cue=>cue.owner_clip_id===c.id);
+  if(linkedCaptions.length){
+   const list=document.createElement('details');
+   const title=document.createElement('summary');
+   title.textContent='Linked captions ('+linkedCaptions.length+')';
+   list.appendChild(title);
+   for(const cue of linkedCaptions){
+    const link=toolButton(cue.text+' →',()=>{playTime=cue.start;drawNow();select({type:'caption',id:cue.id});});
+    link.className='captionNavigation';list.appendChild(link);
+   }
+   const detach=toolButton('Detach on-screen text',()=>captionEdit({action:'detach',scope:{clip_ids:[c.id]}}));
+   detach.className='btn ghost inspectorAction';
+   list.appendChild(detach);
+   list.className='linkedCaptionList';
+   clipPanel.appendChild(list);
+  }
+
   if(!isAudio){
     panelById.transform.appendChild(zoomAmountField(c));
     panelById.transform.appendChild(positionField(c));
@@ -1811,24 +1936,25 @@ function renderClipInsp(body, hint, id) {
     mf.appendChild(seg); panelById.animate.appendChild(mf);
   }
   if (isVideo) {
-    for(const lane of transformLanes(c))panelById.animate.appendChild(transformKeyframesField(lane));
-    const add=document.createElement('button');add.className='keyframeAddAt';add.textContent='+ Stack transform';
-    add.addEventListener('click',()=>{const id='transform-'+Date.now();putClip(c,{transformLayers:[...(c.transformLayers||[]),{id,name:'Transform '+(2+(c.transformLayers||[]).length),keyframes:{enabled:true,points:[{id:id+'-start',at:0,zoom:1,x:.5,y:.5},{id:id+'-end',at:1,zoom:1.25,x:.5,y:.5}]}}]});});
-    panelById.animate.appendChild(add);
-  }
-  if (isVideo) {
-    // transition
-    const tf = div('field'); const lab = document.createElement('label'); lab.textContent = 'Add transition'; tf.appendChild(lab);
-    const seg = div('seg'); const types = ['dissolve', 'fade', 'wipe', 'slide', 'circle'];
-    for (const ty of types) {
-      const b = document.createElement('button'); b.textContent = ty;
-      b.addEventListener('click', () => {
-        const items=transitionItems(c).map(x=>({...x})),activeEdges=new Set(items.filter(x=>x.enabled!==false&&+x.dur>0).map(x=>x.edge||'start')),edge=activeEdges.has('start')&&!activeEdges.has('end')?'end':'start',item={id:'tr-'+Date.now()+'-'+Math.random().toString(36).slice(2,6),type:ty,edge,dur:Math.min(.5,Math.max(.05,clipDuration(c))),enabled:true};items.push(item);playTime=c.start+(edge==='end'?Math.max(0,clipDuration(c)-item.dur/2):item.dur/2);drawNow();selectedTransition={clipId:c.id,transitionId:item.id};putClip(c,{transition:transitionPayload(items)});
-      });
-      seg.appendChild(b);
+    const animations=transformLanes(c).filter(lane=>storedTransformPoints(lane).length);
+    animations.forEach((lane,index)=>panelById.animate.appendChild(transformKeyframesField(lane,'Animation '+(index+1))));
+    if(transitionItems(c).length)panelById.animate.appendChild(transitionStackField(c));
+    const add=document.createElement('button');add.className='keyframeAddAt';add.textContent='+ Add animation';add.setAttribute('aria-expanded','false');
+    const choices=div('animationTypePicker');choices.hidden=true;choices.setAttribute('role','group');choices.setAttribute('aria-label','Animation type');
+    add.addEventListener('click',()=>{choices.hidden=!choices.hidden;add.setAttribute('aria-expanded',String(!choices.hidden));});
+    const transform=toolButton('Zoom & position',()=>{
+      const id='transform-'+Date.now(),keyframes={enabled:true,points:[{id:id+'-start',at:0,zoom:1,x:.5,y:.5},{id:id+'-end',at:1,zoom:1.25,x:.5,y:.5}]};
+      if(!storedTransformPoints(c).length)putClip(c,{keyframes,motion:{type:'none'}});
+      else putClip(c,{transformLayers:[...(c.transformLayers||[]),{id,name:'Animation '+(animations.length+1),keyframes}]});
+    });choices.appendChild(transform);
+    for(const type of ['dissolve','fade','wipe','slide','circle']){
+      const button=toolButton(type[0].toUpperCase()+type.slice(1),()=>{
+        const items=transitionItems(c).map(item=>({...item})),edges=new Set(items.filter(item=>item.enabled!==false&&+item.dur>0).map(item=>item.edge||'start'));
+        const edge=edges.has('start')&&!edges.has('end')?'end':'start',item={id:'tr-'+Date.now()+'-'+Math.random().toString(36).slice(2,6),type,edge,dur:Math.min(.5,Math.max(.05,clipDuration(c))),enabled:true};
+        items.push(item);selectedTransition={clipId:c.id,transitionId:item.id};putClip(c,{transition:transitionPayload(items)});
+      });choices.appendChild(button);
     }
-    tf.appendChild(seg); panelById.transitions.appendChild(tf);
-    if(transitionItems(c).length) panelById.transitions.appendChild(transitionStackField(c));
+    panelById.animate.append(add,choices);
   }
   if(isAudio){
     clipPanel.appendChild(precisionRangeField('Volume',Number.isFinite(+c.volume)?+c.volume:1,0,2,.01,v=>{c.volume=v;drawNow();},v=>putClip(c,{volume:v},false),'×'));
@@ -1839,7 +1965,7 @@ function renderClipInsp(body, hint, id) {
   }
   if(isAudio){panelById.animate.appendChild(audioFadeField(c));panelById.effects.appendChild(audioProcessingField(c));}
   else if(isVideo){clipPanel.appendChild(audioFadeField(c));clipPanel.appendChild(audioProcessingField(c));}
-  clipPanel.appendChild(toggleRow('Mute clip', c.muted, v => putClip(c, { muted: v })));
+  clipPanel.appendChild(toggleRow('Mute clip audio', c.muted, v => putClip(c, { muted: v })));
   const del = div('field'); const db = document.createElement('button'); db.className = 'btn ghost'; db.textContent = 'Delete clip';
   db.style.color = 'var(--err)'; db.addEventListener('click', () => deleteClip(c)); del.appendChild(db); clipPanel.appendChild(del);
   activate(inspectorClipTab,false);
@@ -1879,26 +2005,12 @@ function endEffectPreview(c, commit) {
   if (preview.wasPlaying) play();
 }
 
-async function detachAudio(c, on) {
-  const m = mediaById(c.mediaId);
-  if (on) {
-    const aTrack = trackById('A1');
-    if (!aTrack) { toast('No audio track', 'err'); return; }
-    if (!c.audioClipId) {
-      const ac = await api('/api/clips', { method: 'POST', body: {
-        trackId: 'A1', mediaId: c.mediaId, start: c.start, in: c.in, out: c.out,
-        zoom: 1, transition: { type: 'cut', dur: 0 }, muted: c.muted, detached: false
-      } }).catch(e => { toast(e.message, 'err'); return; });
-      c.audioClipId = ac.id;
-    }
-    await api('/api/clips/' + c.id, { method: 'PUT', body: { detached: true, audioClipId: c.audioClipId } });
-    toast('Audio moved to Audio track', 'ok');
-  } else {
-    if (c.audioClipId) { try { await api('/api/clips/' + c.audioClipId, { method: 'DELETE' }); } catch (e) {} }
-    await api('/api/clips/' + c.id, { method: 'PUT', body: { detached: false, audioClipId: null } });
-    toast('Audio reattached', 'ok');
-  }
-  refresh();
+async function detachAudio(clip,on) {
+  try {
+    await editorTool('detach-audio',{clip_id:clip.id,detach:on});
+    await refresh(true);
+    toast(on?'Audio detached to its own clip':'Audio reattached','ok');
+  } catch(error) {toast(error.message,'err');}
 }
 
 async function putClip(c, fields, refreshUI=true) {
@@ -2061,17 +2173,19 @@ function maskEffectField(c){
   const sync=()=>{const on=value.enabled!==false&&value.type!=='none';toggle.classList.toggle('on',on);toggle.setAttribute('aria-checked',String(on));controls.hidden=value.type==='none';invert.hidden=value.type==='none';};
   type.addEventListener('change',()=>{value.type=type.value;value.enabled=type.value!=='none';sync();save();});toggle.addEventListener('click',()=>{if(value.type==='none'){value.type='rectangle';type.value=value.type;value.enabled=true;}else value.enabled=value.enabled===false;sync();save();});sync();return f;
 }
-function transformKeyframesField(c) {
-  const f=div('field keyframeField'),stored=storedTransformPoints(c),enabled=stored.length>0&&c.keyframes.enabled!==false,top=div('keyframeHead transformKeyframeHead');top.innerHTML='<div><label>Transform animation</label><small>Animate zoom and position with editable points on the timeline.</small></div>';
-  const toggle=document.createElement('button');toggle.className='transformToggle transitionToggle'+(enabled?' on':'');toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',enabled?'true':'false');toggle.setAttribute('aria-label','Enable transform animation');toggle.innerHTML='<span></span>';top.appendChild(toggle);f.appendChild(top);
-  if(c._layer){
-    top.querySelector('label').textContent=c._layer.name||'Transform';
-    const remove=document.createElement('button');remove.textContent='Remove layer';remove.addEventListener('click',()=>putClip(c._stackClip,{transformLayers:c._stackClip.transformLayers.filter(x=>x.id!==c._layer.id)}));top.appendChild(remove);
-  }
+function transformKeyframesField(c,animationName="Animation") {
+  const f=div('field keyframeField'),stored=storedTransformPoints(c),enabled=stored.length>0&&c.keyframes.enabled!==false,top=div('keyframeHead transformKeyframeHead');const title=document.createElement('label');title.textContent=animationName;top.appendChild(title);
+  const toggle=document.createElement('button');toggle.className='transformToggle transitionToggle'+(enabled?' on':'');toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',enabled?'true':'false');toggle.setAttribute('aria-label','Enable '+animationName.toLowerCase());toggle.title='Enable or pause this animation';toggle.innerHTML='<span></span>';top.appendChild(toggle);f.appendChild(top);
+  const removeAnimation=document.createElement('button');removeAnimation.className='animationRemove';removeAnimation.textContent='×';removeAnimation.title='Remove '+animationName.toLowerCase()+' and its keyframes';removeAnimation.setAttribute('aria-label','Remove '+animationName.toLowerCase());
+  removeAnimation.addEventListener('click',()=>{
+    selectedKeyframe=null;
+    if(c._layer)putClip(c._stackClip,{transformLayers:c._stackClip.transformLayers.filter(layer=>layer.id!==c._layer.id)});
+    else putClip(c,{keyframes:null});
+  });top.appendChild(removeAnimation);
   toggle.addEventListener('click',()=>{let value;if(!stored.length)value={enabled:true,points:[{id:'kf-'+Date.now(),at:0,zoom:1,x:.5,y:.5},{id:'kf-'+(Date.now()+1),at:1,zoom:1.25,x:.5,y:.5}]};else value={...c.keyframes,enabled:!enabled,points:stored};if(value.enabled)c.motion={type:'none'};putClip(c,{keyframes:value,motion:c.motion});});
   if(!enabled)return f;
   const points=stored;c.keyframes={...c.keyframes,enabled:true,points};
-  const addAtPlayhead = document.createElement('button'); addAtPlayhead.className='keyframeAddAt'; addAtPlayhead.textContent='◆ Add keyframe at playhead';
+  const addAtPlayhead = document.createElement('button'); addAtPlayhead.className='keyframeAddAt'; addAtPlayhead.textContent='◇ Add keyframe';addAtPlayhead.title='Save zoom and position at the current playhead time';
   addAtPlayhead.addEventListener('click',()=>{
     const at=clamp((playTime-c.start)/Math.max(.05,clipDuration(c)),0,1), current=singleClipMotion(c,at*Math.max(.05,clipDuration(c)));
     const id='kf-'+Date.now()+'-'+Math.random().toString(36).slice(2,7);
@@ -2133,7 +2247,7 @@ function appliedEffectsField(c,activate,isAudio=false){
 
 function transitionStackField(c) {
   const clipDur=Math.max(.05,clipDuration(c)),f=div('field keyframeField transitionEditor'),items=transitionItems(c).map(x=>({...x}));
-  const top=div('keyframeHead');top.innerHTML='<div><label>Transition stack</label><small>Latest enabled transition wins on each edge. Disable or remove it to reveal the previous one.</small></div>';f.appendChild(top);
+  const top=div('keyframeHead');top.innerHTML='<div><label>Transitions</label></div>';f.appendChild(top);
   const list=div('keyframeList');
   items.forEach((item,index)=>{
     const selected=selectedTransition&&selectedTransition.clipId===c.id&&selectedTransition.transitionId===item.id;
@@ -2582,10 +2696,10 @@ async function applyStoryboardReferencePicker(){
 function captureStoryboardFields(){
   if(!storyboardDraft)return;
   const style=$('#storyboardStyle');if(style)storyboardDraft.style_profile={...(storyboardDraft.style_profile||{}),name:(storyboardDraft.style_profile||{}).name||'Storyboard project style',prompt:style.value,source:(storyboardDraft.style_profile||{}).source||'custom'};
-  const value=id=>$(id)&&$(id).value;storyboardDraft.output={aspect:value('#storyboardAspect')||'1:1',resolution:value('#storyboardResolution')||'native',quality:value('#storyboardQuality')||'high',frames:+(storyboardDraft.output||{}).frames||56,steps:+value('#storyboardSteps')||30,seed:+value('#storyboardSeed')||42,audio_mode:value('#storyboardAudioMode')||'effects',audio_notes:value('#storyboardAudioNotes')||''};
+  const value=id=>$(id)&&$(id).value;storyboardDraft.output={aspect:value('#storyboardAspect')||'1:1',resolution:value('#storyboardResolution')||'native',quality:value('#storyboardQuality')||'high',frames:+(storyboardDraft.output||{}).frames||56,steps:+value('#storyboardSteps')||30,seed:Number(value('#storyboardSeed')||42),audio_mode:value('#storyboardAudioMode')||'effects',audio_notes:value('#storyboardAudioNotes')||''};
   storyboardDraft.optimize_scenes=false;
 }
-function scheduleStoryboardSave(){captureStoryboardFields();clearTimeout(storyboardSaveTimer);const slug=storyboardProjectSlug,draft=JSON.parse(JSON.stringify(storyboardDraft));if(!slug||!draft)return;storyboardSaveTimer=setTimeout(()=>api('/api/projects/'+encodeURIComponent(slug)+'/storyboard',{method:'POST',body:{project_slug:slug,storyboard_draft:draft}}).catch(()=>{}),300);}
+function scheduleStoryboardSave(){if(productionReview)return;captureStoryboardFields();clearTimeout(storyboardSaveTimer);const slug=storyboardProjectSlug,draft=JSON.parse(JSON.stringify(storyboardDraft));if(!slug||!draft)return;storyboardSaveTimer=setTimeout(()=>api('/api/projects/'+encodeURIComponent(slug)+'/storyboard',{method:'POST',body:{project_slug:slug,storyboard_draft:draft}}).catch(()=>{}),300);}
 function renderStoryboard(){
   const draft=ensureStoryboardDraft(),style=draft.style_profile||{};
   const fastvideo=engine&&engine.h3_backend==='fastvideo';
@@ -2601,6 +2715,13 @@ function renderStoryboard(){
     const promptSkill=storyboardPromptSkill(card);
     const castChips=(card.character_ids||[]).map(cid=>{const character=state.characters.find(c=>c.id===cid),count=((card.character_reference_ids||{})[cid]||[]).length;return character&&count?'<button class="storyboardCastChip" data-edit-storyboard-cast><span>'+esc(character.name)+'</span><b>Cast · '+count+' ref'+(count===1?'':'s')+'</b></button>':'';}).join('');
     el.innerHTML='<div class="storyboardSceneHead"><span class="storyboardSceneNumber">'+(index+1)+'</span><input class="txt storyboardSceneName" value="'+esc(card.name||('Scene '+(index+1)))+'" aria-label="Scene name"><button class="storyboardSceneRemove" aria-label="Remove scene" '+(draft.scenes.length<=2?'disabled':'')+'>×</button></div><div class="storyboardSceneBody"><textarea class="txt storyboardScenePrompt" placeholder="Describe this scene in chronological H3 format…">'+esc(card.prompt||'')+'</textarea><div class="storyboardSceneContext">'+(promptSkill?'<button class="storyboardSkillChip" data-edit-storyboard-skill><span>✦ '+esc(promptSkill.name)+'</span><b aria-label="Remove skill">×</b></button>':'')+castChips+'<button class="storyboardContextAdd storyboardAddSkill">✦ Skills</button><button class="storyboardContextAdd storyboardAddCast">＋ Add cast</button><button class="storyboardContextAdd storyboardAddReferences">＋ Add references</button>'+(index>0?'<button class="storyboardCopyPrevious">Copy Scene '+index+' references</button>':'')+'</div><div class="storyboardCardLabel"><span>Visual references</span></div><div class="storyboardRefs">'+(refs.length?refs.map((r,i)=>'<div class="storyboardRef" data-ref-index="'+i+'"><img src="'+esc(mediaUrl(r.media))+'" alt=""><span>'+esc(r.label)+'</span><button aria-label="Remove reference">×</button></div>').join(''):'<span class="storyboardNoRefs">No Cast or visual-reference images attached.</span>')+'</div><label class="storyboardContinuity"><input type="checkbox" '+(continuity?'checked':'')+' '+(index===0?'disabled':'')+'><span class="storyboardContinuityMark"></span><span><strong>'+(index===0?(card.source_media_id?'Include selected opening frame':'Start a new sequence'):'Include Scene '+index+' last frame')+'</strong><small>'+(index===0?(card.source_media_id?esc(card.source_name||'The selected frame is the opening authority.'):'This scene has no predecessor.'):'Optional. The last frame becomes the visual opening authority; attached Cast remains as identity notes because H3 cannot combine both conditioning modes.')+'</small></span></label><div class="storyboardCardActions"><label class="storyboardDuration">Duration<input class="txt" type="number" min="0.34" max="15" step="0.1" value="'+(((+(card.params||{}).frames||+out.frames||56)/24).toFixed(1))+'"><span>s</span></label><button class="btn ghost storyboardRefine">✦ Refine</button><span class="storyboardBudget">'+storyboardBudgetLabel(card,index)+'</span></div></div>';
+    if(productionReview){
+     $('.storyboardContinuity',el).hidden=true;
+     $('.storyboardSceneRemove',el).hidden=true;
+     $('.storyboardAddSkill',el).hidden=true;
+     $('.storyboardRefine',el).hidden=true;
+     if(card.preview_url){const image=document.createElement('img');image.src=mediaPathUrl(card.preview_url);image.alt='Storyboard composition reference';image.className='approvedComposition';$('.storyboardSceneBody',el).prepend(image);}
+    }
     $('.storyboardCardLabel span',el).textContent='References';const emptyRefs=$('.storyboardNoRefs',el);if(emptyRefs)emptyRefs.textContent='No Cast, visual, or audio references attached.';$$('.storyboardRef',el).forEach((node,i)=>{if((refs[i].media||{}).kind==='audio'){const img=$('img',node),icon=document.createElement('i');icon.className='audioReferenceIcon';icon.textContent='♫';img.replaceWith(icon);}});if(index>0&&refs.some(r=>(r.media||{}).kind==='audio')){$('.storyboardContinuity small',el).textContent='The previous final frame becomes Picture 1 in Ref2VA, followed by the selected visual and audio references.';}
     $('.storyboardSceneName',el).addEventListener('input',e=>{card.name=e.target.value;scheduleStoryboardSave();});$('.storyboardScenePrompt',el).addEventListener('input',e=>{card.prompt=e.target.value;updateStoryboardSummary();scheduleStoryboardSave();});$('.storyboardSceneRemove',el).addEventListener('click',()=>{if(draft.scenes.length<=2)return;draft.scenes.splice(index,1);draft.scenes.forEach((x,i)=>{if(!x.name||/^Scene \d+$/.test(x.name))x.name='Scene '+(i+1);if(i===0)x.continue_previous=false;});renderStoryboard();scheduleStoryboardSave();});
     $('.storyboardAddSkill',el).addEventListener('click',()=>openStoryboardReferencePicker(card,index,'skill'));const skillChip=$('[data-edit-storyboard-skill]',el);if(skillChip){skillChip.addEventListener('click',event=>{if(event.target.closest('b')){card.prompt_skill_id=null;renderStoryboard();scheduleStoryboardSave();}else openStoryboardReferencePicker(card,index,'skill');});}$('.storyboardAddCast',el).addEventListener('click',()=>openStoryboardReferencePicker(card,index,'cast'));$('.storyboardAddReferences',el).addEventListener('click',()=>openStoryboardReferencePicker(card,index,'references'));$$('[data-edit-storyboard-cast]',el).forEach(button=>button.addEventListener('click',()=>openStoryboardReferencePicker(card,index,'cast')));if(index>0)$('.storyboardCopyPrevious',el).addEventListener('click',()=>{const previous=draft.scenes[index-1];card.character_ids=[...(previous.character_ids||[])];card.character_reference_ids=JSON.parse(JSON.stringify(previous.character_reference_ids||{}));card.reference_media_ids=[...(previous.reference_media_ids||[])];card.prompt_skill_id=previous.prompt_skill_id||card.prompt_skill_id||null;const kept=constrainStoryboardReferences(card,index);renderStoryboard();scheduleStoryboardSave();toast(kept+' reference'+(kept===1?'':'s')+' and scene skill copied from Scene '+index,'ok');});$('.storyboardContinuity input',el).addEventListener('change',e=>{card.continue_previous=e.target.checked;const before=storyboardReferenceItems(card).length,kept=constrainStoryboardReferences(card,index);renderStoryboard();scheduleStoryboardSave();if(kept<before)toast('One reference was removed to reserve the last-frame continuity slot','ok');});
@@ -2609,11 +2730,12 @@ function renderStoryboard(){
   });updateStoryboardSummary();
 }
 function updateStoryboardSummary(){if(!storyboardDraft)return;const label=$('#storyboardGenerate span');if(label)label.textContent='Generate '+storyboardDraft.scenes.length+' scene'+(storyboardDraft.scenes.length===1?'':'s');}
-function openStoryboard(){ensureStoryboardDraft();renderStoryboard();renderStoryboardModelCapability(ensureStoryboardDraft());$('#storyboardWorkspace').classList.add('on');$('#storyboardWorkspace').setAttribute('aria-hidden','false');document.body.classList.add('storyboardOpen');$('.storyboardBody').scrollTop=0;$('#storyboardClose').focus({preventScroll:true});}
-function closeStoryboard(){scheduleStoryboardSave();$('#storyboardWorkspace').classList.remove('on');$('#storyboardWorkspace').setAttribute('aria-hidden','true');document.body.classList.remove('storyboardOpen');}
+function openStoryboard(){ensureStoryboardDraft();renderStoryboard();renderStoryboardModelCapability(ensureStoryboardDraft());$('#storyboardWorkspace').classList.add('on');$('#storyboardWorkspace').setAttribute('aria-hidden','false');document.body.classList.add('storyboardOpen');$('.storyboardBody').scrollTop=0;$('#storyboardClose').focus({preventScroll:true});ensureProductionView();renderProductionBoard();}
+function closeStoryboard(){if(productionReview)leaveApprovedSceneForm();else scheduleStoryboardSave();$('#storyboardWorkspace').classList.remove('on');$('#storyboardWorkspace').setAttribute('aria-hidden','true');document.body.classList.remove('storyboardOpen');}
 function renderMagiaContext(){if(!magiaCard)return;const wrap=$('#magiaContext'),skill=storyboardPromptSkill(magiaCard),parts=[];for(const id of magiaCard.character_ids||[]){const character=state.characters.find(item=>item.id===id);if(character)parts.push('<span>'+esc(character.name)+'</span>');}for(const id of magiaCard.reference_media_ids||[]){const media=mediaById(id);if(media)parts.push('<span>'+esc(media.name)+'</span>');}if(skill)parts.push('<span>✦ '+esc(skill.name)+'</span>');wrap.innerHTML=parts.join('')||'<small>No context added</small>';updateMagiaPlan();}
 function updateMagiaPlan(){const seconds=Math.max(1,parseFloat($('#magiaDuration')&&$('#magiaDuration').value)||30),block=$('#magiaOptimize')&&$('#magiaOptimize').checked?5:15,count=Math.ceil(seconds/block),plan=$('#magiaPlan');if(plan)plan.textContent=count<2?'Increase duration to create at least 2 scenes':count>24?'Maximum 24 scenes':count+' scenes · '+block+' seconds each'+(seconds%block?' · shorter final scene':'')+' · up to 24';}
-function openMagia(){const refs=storyboardCurrentReferences(),memory=+engine.memory_gb||0;magiaCard={...storyboardNewCard(0),...refs,_magia:true,source_media_id:null,source_name:'',continue_previous:false};$('#magiaIdea').value='';$('#magiaDuration').value='30';$('#magiaOptimize').checked=!memory||memory<=128;$('#magiaMemoryHint').textContent=memory?(memory+' GB detected · '+(memory<=128?'Recommended for this computer.':'Optional for shorter, lower-memory scenes.')):'Best for computers with 128 GB RAM or less.';renderMagiaContext();const sheet=$('#magiaSheet');sheet.classList.add('on');sheet.setAttribute('aria-hidden','false');$('#magiaIdea').focus({preventScroll:true});}
+function openMagia(){openTimelineMagia('storyboard');}
+
 function closeMagia(){const sheet=$('#magiaSheet');sheet.classList.remove('on');sheet.setAttribute('aria-hidden','true');magiaCard=null;}
 function localMagiaStoryboard(idea,seconds,optimize){
   const block=optimize?5:15,count=Math.ceil(seconds/block),base=Date.now();
@@ -2732,6 +2854,7 @@ function renderStoryboardModelCapability(draft){
   return true;
 }
 async function generateStoryboard(){
+  if(productionReview)return generateApprovedSceneForm();
   if(storyboardSubmitting||continuityAuditPending)return;captureStoryboardFields();const draft=ensureStoryboardDraft();if(renderStoryboardModelCapability(draft)){$('#storyboardModelCapability').scrollIntoView({block:'nearest'});return;}const empty=draft.scenes.findIndex(s=>!String(s.prompt||'').trim());if(empty>=0){toast('Scene '+(empty+1)+' needs a prompt','err');return;}const fingerprint=continuityReviewFingerprint(draft);if(!draft.continuity_review||draft.continuity_review.fingerprint!==fingerprint){await requestContinuityReview(draft);return;}const out=draft.output||{},aspect=out.aspect||'1:1',native=out.resolution==='native',landscape=aspect==='16:9',portrait=aspect==='9:16',dims=native?(landscape?[1344,768]:portrait?[768,1344]:[768,768]):(landscape?[896,512]:portrait?[512,896]:[512,512]),h3mlx=engine&&engine.h3_backend==='h3mlx',quality=h3mlx?{layers:35,reuse:out.quality==='balanced'?2:1}:({balanced:{layers:45,reuse:2},high:{layers:50,reuse:1},reference:{layers:50,reuse:1}}[out.quality]||{layers:45,reuse:2});
   if(native&&(+out.frames||56)>=240&&(out.quality==='high'||out.quality==='reference'))toast('Attempting the selected full '+(out.quality==='reference'?'Reference':'High')+' schedule. Long native renders may take substantially longer; OpenMagia will use one clearly reported stable retry only if the process stalls.','ok');
   storyboardSubmitting=true;$('#storyboardWorkspace').classList.add('storyboardSubmitting');const button=$('#storyboardGenerate');button.querySelector('span').textContent='Queuing storyboard…';
@@ -2848,6 +2971,7 @@ function applyGenerationType() {
   button.closest('.generateFooter').hidden=type==='storyboard';
   if(!select.value)select.value='video';
   const isVideo=type==='video',isImage=type==='image',isStoryboard=type==='storyboard',isMusic=type==='music';
+  notice.classList.toggle('storyboardLauncher',isStoryboard);
   const dedicatedImage=isImage&&currentImageModel()!=='h3';
   const h3Image=isImage&&currentImageModel()==='h3-image';
   const fastvideo=isVideo&&engine&&engine.h3_backend==='fastvideo';
@@ -2971,7 +3095,7 @@ async function generateMusic(){
 }
 
 function canvasAspect(canvas){return canvas.width===canvas.height?'1:1':canvas.width<canvas.height?'9:16':'16:9';}
-function aspectCanvas(aspect){return aspect==='9:16'?{width:768,height:1344}:aspect==='16:9'?{width:1344,height:768}:{width:768,height:768};}
+function aspectCanvas(aspect){return aspect==='9:16'?{width:720,height:1280}:aspect==='16:9'?{width:1280,height:720}:{width:768,height:768};}
 async function setProjectAspect(aspect){const canvas=aspectCanvas(aspect);state.canvas=canvas;const select=$('#genAspect');if(select)select.value=aspect;renderHeader();renderGenerate();drawNow();try{await api('/api/project',{method:'POST',body:{canvas}});await refresh(true);}catch(error){toast(error.message,'err');}}
 
 function inferPromptSeconds(value) {
@@ -3879,7 +4003,7 @@ function renderGallery() {
     img.src = coverUrl(p.slug);
     img.onerror = () => { img.style.display = 'none'; cover.classList.add('placeholder'); };
     cover.appendChild(img);
-    if (p.active) { const b = div('gbadge'); b.textContent = 'current'; cover.appendChild(b); }
+    if (p.active) { const b = div('gbadge'); b.textContent = 'Active'; cover.appendChild(b); }
     card.appendChild(cover);
     // meta
     const meta = div('hubMeta gmeta');
@@ -3986,7 +4110,7 @@ function splitAtPlayhead() {
   for(const layer of target.transformLayers||[]){const [left,right]=splitTransformKeyframes(transformLayerClip(target,layer),splitRatio);leftLayers.push({...clone(layer),keyframes:left});rightLayers.push({...clone(layer),keyframes:right});}
   target.out = newIn;target.keyframes=leftKeyframes;target.transformLayers=leftLayers;
   const right = { id: null, mediaId: target.mediaId, start: playTime, in: newIn, out: leftOut,
-    subtitles:!!target.subtitles,speed:clone(target.speed),zoom: target.zoom,position:clone(target.position),motion:clone(target.motion),keyframes:rightKeyframes,transformLayers:rightLayers,blur:clone(target.blur),mask:clone(target.mask),color:clone(target.color),audioFade:clone(target.audioFade),audioProcessing:clone(target.audioProcessing),volume:target.volume,transition:clone(target.transition)||{type:'cut',dur:0},muted:target.muted,detached:target.detached };
+    captionSourceId:target.captionSourceId||target.id,subtitles:!!target.subtitles,speed:clone(target.speed),zoom: target.zoom,position:clone(target.position),motion:clone(target.motion),keyframes:rightKeyframes,transformLayers:rightLayers,blur:clone(target.blur),mask:clone(target.mask),color:clone(target.color),audioFade:clone(target.audioFade),audioProcessing:clone(target.audioProcessing),volume:target.volume,transition:clone(target.transition)||{type:'cut',dur:0},muted:target.muted,detached:target.detached };
   const {id:unusedId,mediaId,...rightFields}=right;
   editorTool('inspect').then(snapshot=>editorTool('apply',{revision:snapshot.revision,request_id:crypto.randomUUID(),operations:[
     {op:'update',clip_id:target.id,fields:{out:target.out,keyframes:leftKeyframes,transformLayers:leftLayers}},
@@ -4066,89 +4190,145 @@ function doExport() {
 
 /* ---------------- guided Magia chat ---------------- */
 const magiaChatSessions=new Map();
+let storyboardCharacterForm=null;
 const MAGIA_CHAT_IDEAS=[
  {title:'What can you do?',detail:'Explore the editing tools, in plain language.',message:'What can you do?'},
  {title:'Suggest an edit',detail:'Find a simple starting point for this timeline.',message:'What would you suggest for this edit?'},
+ {title:'Add captions',detail:'Use dialogue or aligned song lyrics, then style them.',message:'Add editable captions to this video.'},
  {title:'Smooth the cuts',detail:'Help one shot flow into the next.',message:'Make the cuts smoother, without changing the color or pacing.'},
  {title:'Suggest a soundtrack',detail:'Use the saved scene direction to draft music.',message:'Suggest music for this video.'}
 ];
 function magiaContextIdeas(){
+ if(magiaWorkspace==='storyboard')return [{title:'Plan a social story',detail:'Short scenes with editable captions.',message:'Plan a 20-second social story with short captions.'},{title:'Music-led film',detail:'A scene plan and soundtrack direction.',message:'Plan a 30-second film with ambient music.'},{title:'Sketch storyboard',detail:'Review sketched frames before video generation.',message:'Create a 20-second sketch storyboard.'},{title:'What can you do?',detail:'Explore planning and production.',message:'What can you do in storyboard mode?'}];
  const ideas=MAGIA_CHAT_IDEAS.map(idea=>({...idea})),selected=timelineMagiaSelectedClip(),clips=selected?[selected]:state.tracks.filter(t=>t.kind==='video').flatMap(t=>t.clips);
+ if(!state.tracks.some(t=>t.kind==='video'&&!t.muted&&t.clips.some(c=>!c.muted))&&state.tracks.some(t=>t.kind==='audio'&&t.clips.length))return [{title:'Plan visuals for this music',detail:'Create a storyboard while keeping your song.',message:'Create a new storyboard for a 30-second video for my existing music. Keep the current song.',workspace:'storyboard'},{title:'What can you do with audio?',detail:'Explore sound tools for this edit.',message:'What audio editing tools can you use?'},{title:'Even out the levels',detail:'Balance the sound in this edit.',message:'Even out audio levels.'}];
  if(clips.some(c=>(c.zoom??1)<.999||Math.abs(c.position?.x||0)>.01||Math.abs(c.position?.y||0)>.01))ideas[1]={title:'Match the framing',detail:'Center resized shots and fill the canvas.',message:'Harmonize the framing to fill the canvas.'};
- if(!clips.some(c=>mediaById(c.mediaId)?.generation?.prompt)&&!clips.length)ideas[3]={title:'Shape the picture',detail:'Explore color, framing and animation.',message:'What picture and animation tools can you use?'};
+ if(!clips.some(c=>mediaById(c.mediaId)?.generation?.prompt)&&!clips.length)ideas[ideas.length-1]={title:'Shape the picture',detail:'Explore color, framing and animation.',message:'What picture and animation tools can you use?'};
  return ideas;
 }
 function timelineMagiaSelectedClip(){const c=sel&&sel.type==='clip'?findClip(sel.id):null;return c&&trackOfClip(c)?c:null;}
 function magiaChatSession(){
- if(!state)return null;if(!magiaChatSessions.has(state.slug)){
-  let saved={};try{saved=JSON.parse(sessionStorage.getItem('omMagiaChat:'+state.slug)||'{}');}catch(_){}
-  magiaChatSessions.set(state.slug,{project:state.slug,messages:saved.messages||[],pending:saved.pending||null,edits:[],busy:false,mode:'guided',scope:timelineMagiaSelectedClip()?'selected':'timeline'});
- }return magiaChatSessions.get(state.slug);
+ if(!state)return null;const workspace=magiaWorkspace,key=state.slug+':'+workspace;
+ if(!magiaChatSessions.has(key)){
+  let saved={};try{saved=JSON.parse(sessionStorage.getItem('omMagiaChat:'+key)||(workspace==='timeline'?sessionStorage.getItem('omMagiaChat:'+state.slug):null)||'{}');}catch(_){}
+  magiaChatSessions.set(key,{project:state.slug,workspace,characterContext:saved.characterContext||null,messages:saved.messages||[],pending:saved.pending||null,draft:saved.draft||'',edits:[],busy:false,mode:'guided',scope:workspace==='timeline'&&timelineMagiaSelectedClip()?'selected':'timeline'});
+ }return magiaChatSessions.get(key);
 }
-function saveMagiaChat(session){try{sessionStorage.setItem('omMagiaChat:'+session.project,JSON.stringify({messages:session.messages.slice(-60),pending:session.pending}));}catch(_){} }
-function magiaChatAdd(session,role,content,extra={}){session.messages.push({role,content,...extra});saveMagiaChat(session);if(state?.slug===session.project)renderMagiaChat();}
-function magiaChatAction(label,action,className=''){const button=document.createElement('button');button.type='button';button.className=className;button.textContent=label;button.addEventListener('click',()=>Promise.resolve(action()).catch(error=>toast(error.message,'err')));return button;}
+function activeMagiaSession(session){return state?.slug===session.project&&magiaWorkspace===session.workspace;}
+function saveMagiaChat(session){try{sessionStorage.setItem('omMagiaChat:'+session.project+':'+session.workspace,JSON.stringify({characterContext:session.characterContext||null,messages:session.messages.slice(-60),pending:session.pending,draft:session.draft||''}));}catch(_){} }
+function magiaChatAdd(session,role,content,extra={}){session.messages.push({role,content,...extra});saveMagiaChat(session);if(activeMagiaSession(session))renderMagiaChat();}
+function sendMagiaSuggestion(suggestion){if(suggestion.workspace&&suggestion.workspace!==magiaWorkspace){if(suggestion.workspace==='storyboard')openStoryboard();openTimelineMagia(suggestion.workspace);}return sendMagiaChat(suggestion.message);}
+
+function magiaChatAction(label,action,className=''){const button=document.createElement('button');button.type='button';button.className=className;button.textContent=label;button.addEventListener('click',()=>Promise.resolve().then(()=>action()).catch(error=>toast(error.message,'err')));return button;}
 function magiaChangeText(change){
  return String(change).replace(/^reframe .*/, 'Add gentle pan and zoom').replace(/^trim (.*)$/, 'Trim $1 from the end').replace(/−16 LUFS, −1.5 dBTP/,'Even audio levels (included in export)').replace(/^voice cleanup.*$/,'Reduce voice noise (included in export)').replace(/^audio edge fades$/,'Fade audio in and out').replace(/^warm color$/,'Warm the picture').replace(/^balanced color$/,'Balance the picture');
 }
 function renderMagiaChat(){
  const session=magiaChatSession(),host=$('#magiaChatBody');if(!session||!host)return;
+ if(storyboardCharacterForm?.project===state?.slug&&storyboardCharacterForm.node.contains(document.activeElement))return;
  host.replaceChildren();host.classList.toggle('empty',!session.messages.length);
  if(!session.messages.length){
   const welcome=div('magiaChatWelcome');welcome.innerHTML='<span class="magiaChatSpark" aria-hidden="true"></span><h3>What would you like to change?</h3><p>Describe an idea, ask a question,<br>or let’s find a starting point together.</p>';
+  if(session.workspace==='storyboard'){welcome.querySelector('h3').textContent='What would you like to make?';welcome.querySelector('p').textContent='Describe your video, or choose a starting point.';}
   welcome.querySelector('.magiaChatSpark').appendChild($('#timelineMagiaBtn svg').cloneNode(true));
-  const ideas=div('magiaChatIdeas');for(const idea of magiaContextIdeas()){const button=magiaChatAction('',()=>sendMagiaChat(idea.message),'magiaChatIdea');const title=document.createElement('strong'),detail=document.createElement('span');title.textContent=idea.title;detail.textContent=idea.detail;button.append(title,detail);ideas.appendChild(button);}welcome.appendChild(ideas);host.appendChild(welcome);
+  const ideas=div('magiaChatIdeas');for(const idea of magiaContextIdeas()){const button=magiaChatAction('',()=>sendMagiaSuggestion(idea),'magiaChatIdea');const title=document.createElement('strong'),detail=document.createElement('span');title.textContent=idea.title;detail.textContent=idea.detail;button.append(title,detail);ideas.appendChild(button);}welcome.appendChild(ideas);host.appendChild(welcome);
  }else{
   session.messages.forEach((message,index)=>{
-   const row=div('magiaChatMessage '+message.role),bubble=div('magiaChatBubble');bubble.textContent=message.content;row.appendChild(bubble);
+   const row=div('magiaChatMessage '+message.role),bubble=div('magiaChatBubble');bubble.textContent=String(message.content).replace("Applied. You can keep editing, or reset these changes below.","Applied. Added to Magia edits.");row.appendChild(bubble);
    if(message.music_brief){const card=div('magiaMusicBrief'),copy=document.createElement('p');copy.textContent=message.music_brief.prompt;card.append(copy,magiaChatAction('Use this music draft',()=>useMagiaMusicBrief(message.music_brief),'btn primary'));row.appendChild(card);}
    if(message.proposal){
-    const proposal=message.proposal,card=div('magiaChatProposal');const title=document.createElement('strong');title.textContent=proposal.target;card.appendChild(title);
+    const proposal=message.proposal,card=div('magiaChatProposal');const title=document.createElement('strong');title.textContent=proposal.label==='Add on-screen text'?'Add on-screen text':proposal.target;card.appendChild(title);
     const list=document.createElement('ul');for(const item of proposal.summary){const entry=document.createElement('li'),name=document.createElement('b'),description=document.createElement('span');name.textContent=item.clip;description.textContent=item.changes.map(magiaChangeText).join(' · ');entry.append(name,description);list.appendChild(entry);}card.appendChild(list);
     const isPending=session.pending?.id===proposal.id,record=session.edits.find(edit=>edit.id===proposal.id),actions=div('magiaChatProposalActions');
-    if(isPending){const apply=magiaChatAction('Apply changes',()=>applyMagiaChat(proposal),'btn primary');apply.disabled=session.busy;const cancel=magiaChatAction('Not now',()=>{session.pending=null;magiaChatAdd(session,'assistant','No changes applied. What would you like to try instead?',{suggestions:MAGIA_CHAT_IDEAS.slice(1).map(x=>({label:x.title,message:x.message}))});},'btn ghost');cancel.disabled=session.busy;actions.append(apply,cancel);}
-    else{const status=document.createElement('small');status.textContent=record?'Applied · reset below':'Earlier suggestion';actions.appendChild(status);}card.appendChild(actions);row.appendChild(card);
+    if(isPending){const apply=magiaChatAction(proposal.label==='Add on-screen text'?'Add on-screen text':'Apply changes',()=>applyMagiaChat(proposal),'btn primary');apply.disabled=session.busy;const cancel=magiaChatAction('Not now',()=>{session.pending=null;magiaChatAdd(session,'assistant','No changes applied. What would you like to try instead?',{suggestions:magiaContextIdeas().map(x=>({label:x.title,message:x.message,workspace:x.workspace}))});},'btn ghost');cancel.disabled=session.busy;actions.append(apply,cancel);}
+    else{const status=document.createElement('span');status.textContent=record?'Applied · Added to Magia edits':'Earlier suggestion';actions.appendChild(status);if(record)actions.appendChild(magiaChatAction('Magia edits',openMagiaEdits,'btn ghost'));}card.appendChild(actions);row.appendChild(card);
    }
-   if(index===session.messages.length-1&&message.suggestions?.length){const replies=div('magiaChatReplies');for(const suggestion of message.suggestions){const button=magiaChatAction(suggestion.label,()=>sendMagiaChat(suggestion.message));button.disabled=session.busy;replies.appendChild(button);}row.appendChild(replies);}host.appendChild(row);
+   if(index===session.messages.length-1&&message.suggestions?.length){const replies=div('magiaChatReplies');for(const suggestion of message.suggestions){const button=magiaChatAction(suggestion.label,()=>sendMagiaSuggestion(suggestion));button.disabled=session.busy;replies.appendChild(button);}row.appendChild(replies);}host.appendChild(row);
   });
  }
- if(session.busy){const status=div('magiaChatThinking');status.setAttribute('role','status');status.textContent=session.busyLabel||'Responding…';host.appendChild(status);}
+ renderProductionChatJobs(host);
+ if(session.busy){const status=div('magiaChatThinking');status.setAttribute('role','status');const spinner=div('productionSpinner');spinner.setAttribute('aria-hidden','true');status.append(spinner,document.createTextNode(session.busyLabel||'Responding…'));host.appendChild(status);}
  $('#magiaChatSend').disabled=!!session.busy;$('#magiaChatInput').disabled=!!session.busy;$('#magiaChatScope').disabled=!!session.busy;
  renderMagiaChatEdits();if(session.messages.length)requestAnimationFrame(()=>host.scrollTop=host.scrollHeight);
 }
-function renderMagiaChatEdits(){
- const session=magiaChatSession(),host=$('#magiaChatApplied');if(!session||!host)return;host.replaceChildren();host.hidden=!session.edits.length;if(!session.edits.length)return;
- const head=div('magiaChatAppliedHead'),title=document.createElement('strong');title.textContent='Applied edits';head.appendChild(title);const all=magiaChatAction('Reset all',()=>resetMagiaChat(null,true));all.disabled=session.busy;head.appendChild(all);host.appendChild(head);
- const list=div('magiaChatAppliedList');for(const edit of [...session.edits].reverse()){const row=div('magiaChatEdit'),label=document.createElement('span');label.textContent=edit.label;label.title=edit.summary.map(x=>x.clip+': '+x.changes.join(', ')).join('\n');const reset=magiaChatAction('Reset',()=>resetMagiaChat(edit.id));reset.disabled=session.busy;reset.setAttribute('aria-label','Reset '+edit.label);row.append(label,reset);list.appendChild(row);}host.appendChild(list);
+let magiaEditsOpener=null,magiaEditsReturnToChat=false;
+function closeMagiaEdits(){const sheet=$('#magiaEditsSheet');if(!sheet)return;sheet.classList.remove('on');sheet.setAttribute('aria-hidden','true');if(magiaEditsReturnToChat){const chat=$('#timelineMagiaSheet');chat.classList.add('on');chat.setAttribute('aria-hidden','false');}magiaEditsOpener?.focus({preventScroll:true});}
+function openMagiaEdits(){
+ magiaEditsOpener=document.activeElement;magiaEditsReturnToChat=$('#timelineMagiaSheet').classList.contains('on');
+ $('#timelineMagiaSheet').classList.remove('on');$('#timelineMagiaSheet').setAttribute('aria-hidden','true');
+ let sheet=$('#magiaEditsSheet');
+ if(!sheet){
+  sheet=div('');sheet.id='magiaEditsSheet';sheet.setAttribute('aria-hidden','true');
+  sheet.innerHTML='<button class="sheetScrim" aria-label="Close Magia edits"></button><aside class="sheetPanel timelineMagiaPanel magiaChatPanel" role="dialog" aria-modal="true" aria-labelledby="magiaEditsTitle"><div class="sheetHead"><div><h2 id="magiaEditsTitle">Magia edits</h2><p>Review or reset applied changes.</p></div><button class="sheetClose" aria-label="Close Magia edits">×</button></div><div id="magiaEditsBody"></div></aside>';
+  document.body.appendChild(sheet);
+  sheet.querySelectorAll('.sheetScrim,.sheetClose').forEach(button=>button.addEventListener('click',closeMagiaEdits));
+  sheet.addEventListener('keydown',event=>{
+   if(event.key==='Escape'){event.stopPropagation();closeMagiaEdits();}
+   if(event.key==='Tab'){const controls=[...sheet.querySelectorAll('button:not(:disabled)')].filter(node=>node.getClientRects().length),first=controls[0],last=controls.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}}
+  });
+ }
+ sheet.classList.add('on');sheet.setAttribute('aria-hidden','false');renderMagiaEditsSheet();sheet.querySelector('.sheetClose').focus();
 }
-async function loadMagiaChatEdits(session){const result=await editorTool('chat-edits',{project:session.project});session.edits=result.edits;if(result.local_available)session.mode='local';if(state?.slug===session.project)renderMagiaChat();}
-function openTimelineMagia(){
- const session=magiaChatSession(),selected=timelineMagiaSelectedClip(),scope=$('#magiaChatScope');scope.options[0].disabled=!selected;scope.options[0].textContent=selected?((mediaById(selected.mediaId)||{}).name||'Selected clip'):'Selected clip';if(!selected)session.scope='timeline';scope.value=session.scope;
+function renderMagiaEditsSheet(){
+ const host=$('#magiaEditsBody'),session=magiaChatSession();if(!host||!session)return;host.replaceChildren();
+ if(!session.edits.length){const empty=document.createElement('p');empty.textContent='No applied Magia edits.';host.appendChild(empty);return;}
+ const all=magiaChatAction('Reset all',()=>resetMagiaChat(null,true),'btn ghost');all.disabled=session.busy;host.appendChild(all);
+ for(const edit of [...session.edits].reverse()){
+  const row=div('magiaChatProposal'),label=document.createElement('strong');label.textContent=edit.label;row.appendChild(label);
+  const details=div('magiaEditDetails');details.tabIndex=0;details.setAttribute('aria-label',edit.label+' details');
+  for(const item of edit.summary||[]){const description=document.createElement('p');description.textContent=item.clip+': '+item.changes.join(', ');details.appendChild(description);}
+  row.appendChild(details);
+  const reset=magiaChatAction('Reset',()=>resetMagiaChat(edit.id),'btn ghost');reset.disabled=session.busy;reset.setAttribute('aria-label','Reset '+edit.label);row.appendChild(reset);host.appendChild(row);
+ }
+}
+function renderMagiaChatEdits(){
+ const session=magiaChatSession(),host=$('#magiaChatApplied');if(!session||!host)return;host.replaceChildren();host.hidden=!session.edits.length;
+ if(session.edits.length)host.appendChild(magiaChatAction('Magia edits ('+session.edits.length+')',openMagiaEdits,'btn ghost'));
+ renderMagiaEditsSheet();
+}
+async function loadMagiaChatEdits(session){const result=await editorTool('chat-edits',{project:session.project,workspace:session.workspace});session.edits=result.edits;if(result.local_available)session.mode='local';if(activeMagiaSession(session))renderMagiaChat();}
+function openTimelineMagia(workspace){
+ const previous=magiaChatSession();if(previous&&$('#timelineMagiaSheet').classList.contains('on')){previous.draft=$('#magiaChatInput').value;saveMagiaChat(previous);}
+ magiaWorkspace=workspace==='storyboard'?'storyboard':'timeline';
+ const session=magiaChatSession(),selected=timelineMagiaSelectedClip(),scope=$('#magiaChatScope');scope.options[0].disabled=!selected;scope.options[0].textContent=selected?((mediaById(selected.mediaId)||{}).name||'Selected clip'):'Selected clip';if(!selected)session.scope='timeline';if(sel?.type==='caption'){scope.options[0].disabled=false;scope.options[0].textContent='Selected caption';session.scope='selected';}scope.value=session.scope;
+ if(magiaWorkspace==='storyboard'){scope.options[0].disabled=true;session.scope='timeline';scope.value='timeline';scope.options[1].textContent='Storyboard';}else scope.options[1].textContent='Whole edit';
+ $('#magiaChatInput').value=session.draft||'';$('#magiaChatInput').placeholder=session.workspace==='storyboard'?'Describe the video you want to make…':'Ask anything about your edit…';$('#timelineMagiaTitle').nextElementSibling.textContent=session.workspace==='storyboard'?'Let’s plan your video.':'Let’s shape your edit.';
  const sheet=$('#timelineMagiaSheet');sheet.classList.add('on');sheet.setAttribute('aria-hidden','false');renderMagiaChat();loadMagiaChatEdits(session).catch(error=>toast(error.message,'err'));requestAnimationFrame(()=>$('#magiaChatInput').focus({preventScroll:true}));
 }
 function closeTimelineMagia(){const sheet=$('#timelineMagiaSheet');sheet.classList.remove('on');sheet.setAttribute('aria-hidden','true');$('#timelineMagiaBtn').focus({preventScroll:true});}
 async function sendMagiaChat(text){
  const session=magiaChatSession();if(!session||session.busy)return;const input=$('#magiaChatInput'),message=String(text??input.value).trim();if(!message)return;
  const prior=session.pending,selected=timelineMagiaSelectedClip(),history=session.messages.filter(m=>['user','assistant'].includes(m.role)).map(m=>({role:m.role,content:m.content})).slice(-10);
- session.pending=null;session.busy=true;session.busyLabel=/^(what|why|how|can|does|is|are)\b/i.test(message)?'Answering…':'Preparing a suggestion…';input.value='';magiaChatAdd(session,'user',message);
- try{const result=await editorTool('chat',{project:session.project,message,messages:history,playhead:playTime,scope:session.scope,selected_clip_id:selected?.id||'',prior:prior?{options:prior.options,direction:prior.direction,adjustments:prior.adjustments}:null});session.pending=result.proposal||null;if(result.proposal){session.scope=result.proposal.scope;if(state?.slug===session.project)$('#magiaChatScope').value=session.scope;}session.mode=result.mode;magiaChatAdd(session,'assistant',result.reply,{proposal:result.proposal,suggestions:result.suggestions,music_brief:result.music_brief});}
+ session.pending=null;session.busy=true;session.busyLabel=/^(what|why|how|can|does|is|are)\b/i.test(message)?'Answering…':'Preparing a suggestion…';input.value='';session.draft='';magiaChatAdd(session,'user',message);
+ try{const result=await editorTool('chat',{project:session.project,workspace:session.workspace,message,messages:history,character_context:session.characterContext||null,playhead:playTime,scope:session.scope,selected_caption_id:sel?.type==='caption'?sel.id:'',selected_clip_id:selected?.id||'',prior:prior?{options:prior.options,direction:prior.direction,adjustments:prior.adjustments}:null});session.pending=result.proposal||null;if(result.proposal){session.scope=result.proposal.scope;if(activeMagiaSession(session))$('#magiaChatScope').value=session.scope;}session.mode=result.mode;magiaChatAdd(session,'assistant',result.reply,{proposal:result.proposal,suggestions:result.suggestions,music_brief:result.music_brief});}
  catch(error){magiaChatAdd(session,'assistant',error.message+' Your timeline hasn’t been changed.',{suggestions:[{label:'Try again',message}]});}
- finally{session.busy=false;saveMagiaChat(session);if(state?.slug===session.project){renderMagiaChat();if($('#timelineMagiaSheet').classList.contains('on'))input.focus({preventScroll:true});}}
+ finally{session.busy=false;saveMagiaChat(session);if(activeMagiaSession(session)){renderMagiaChat();if($('#timelineMagiaSheet').classList.contains('on'))input.focus({preventScroll:true});}}
 }
 async function applyMagiaChat(proposal){
  const session=magiaChatSession();if(session.busy||session.pending?.id!==proposal.id)return;session.busy=true;session.busyLabel='Applying your changes…';renderMagiaChat();
- try{const applied=await editorTool('chat-apply',{project:session.project,id:proposal.id});session.pending=null;await refresh(true);await loadMagiaChatEdits(session);if(applied.edit.jobs?.length){session.busyLabel='Processing media…';renderMagiaChat();const results=await Promise.all(applied.edit.jobs.map(job=>watchEditorJob(job,$('#magiaChatBody'))));for(const result of results)if(result?.url&&result.clip_id){const clip=findClip(result.clip_id);if(clip)colorPreviews.set(clip.id,{project:session.project,color:JSON.stringify(result.color||{}),url:result.url});}await refresh(true);}magiaChatAdd(session,'assistant','Applied. You can keep editing, or reset these changes below.',{suggestions:[{label:'What else would help?',message:'What else would you suggest?'},{label:'Work on the sound',message:'Help me improve the sound.'}]});}
+ try{const previousCast=new Set((state.productionBoard?.cast||[]).map(person=>person.id));const applied=await editorTool('chat-apply',{project:session.project,id:proposal.id});session.pending=null;await refresh(true);await loadMagiaChatEdits(session);if(session.workspace==='storyboard'){
+ const data=await editorTool('production-state');
+ const character=data.board?.cast?.find(person=>!previousCast.has(person.id)&&!person.character_id);
+ if(character){
+  castReview={project:state.slug,boardId:data.board.id,ids:character.shot_ids,selected:new Set(character.shot_ids),includeMusic:false,sceneContent:new Map(data.board.scenes.map(shot=>[shot.id,castReviewSceneContent(shot)]))};
+  productionView.data=data;
+  magiaChatAdd(session,'assistant',character.name+' is assigned to scenes '+data.board.scenes.map((shot,index)=>character.shot_ids.includes(shot.id)?index+1:null).filter(Boolean).join(', ')+'. Next, generate the character reference image below, then approve it before regenerating scene previews.');
+  return;
+ }
+}
+if(proposal.production&&session.workspace==='storyboard'){session.busy=false;saveMagiaChat(session);closeTimelineMagia();openStoryboard();return;}if(applied.edit.jobs?.length){session.busyLabel='Processing media…';renderMagiaChat();const results=await Promise.all(applied.edit.jobs.map(job=>watchEditorJob(job,$('#magiaChatBody'))));for(const result of results)if(result?.url&&result.clip_id){const clip=findClip(result.clip_id);if(clip)colorPreviews.set(clip.id,{project:session.project,color:JSON.stringify(result.color||{}),url:result.url});}await refresh(true);}magiaChatAdd(session,'assistant',proposal.production?'Generation queued. You can follow it in Media, the timeline and storyboard. Your original takes stay available.':'Applied. Added to Magia edits.',{suggestions:[...(proposal.tasks?.some(t=>['transcribe','align-lyrics'].includes(t.action))?[{label:'Create editable captions',message:'Add editable captions to this video.'}]:[]),...(session.workspace==='storyboard'?[{label:'Suggest captions',message:'Suggest captions for this storyboard.'},{label:'What’s next?',message:'What can I do next with this storyboard?'}]:[{label:'What else would help?',message:'What else would you suggest?'},{label:'Work on the sound',message:'Help me improve the sound.'}])]});}
  catch(error){session.pending=null;magiaChatAdd(session,'assistant',error.message,{suggestions:[{label:'Refresh suggestion',message:proposal.direction}]});}
- finally{session.busy=false;saveMagiaChat(session);if(state?.slug===session.project)renderMagiaChat();}
+ finally{session.busy=false;saveMagiaChat(session);if(activeMagiaSession(session))renderMagiaChat();}
 }
 async function resetMagiaChat(id,all=false){
  const session=magiaChatSession();if(session.busy)return;session.busy=true;session.busyLabel='Restoring your settings…';renderMagiaChat();
- try{await editorTool('chat-reset',{project:session.project,id,all});session.pending=null;await refresh(true);await loadMagiaChatEdits(session);magiaChatAdd(session,'assistant',all?'Reset the applied Magia edits. Your original media is unchanged.':'Reset that Magia edit. Other edits have been kept.');}
+ try{await editorTool('chat-reset',{project:session.project,id,all,workspace:session.workspace});session.pending=null;await refresh(true);await loadMagiaChatEdits(session);magiaChatAdd(session,'assistant',all?'Reset the applied Magia edits. Your original media is unchanged.':'Reset that Magia edit. Other edits have been kept.');}
  catch(error){magiaChatAdd(session,'assistant',error.message);}
- finally{session.busy=false;saveMagiaChat(session);if(state?.slug===session.project)renderMagiaChat();}
+ finally{session.busy=false;saveMagiaChat(session);if(activeMagiaSession(session))renderMagiaChat();}
 }
 function bindMagiaChat(){
- $('#magiaChatNew').addEventListener('click',()=>{const session=magiaChatSession();if(session.busy)return;session.messages=[];session.pending=null;saveMagiaChat(session);$('.magiaChatMenu').open=false;renderMagiaChat();$('#magiaChatInput').focus();});
+ $('#magiaChatInput').addEventListener('input',()=>{const session=magiaChatSession();if(session){session.draft=$('#magiaChatInput').value;saveMagiaChat(session);}});
+ $('#magiaChatNew').addEventListener('click',()=>{const session=magiaChatSession();if(session.busy)return;session.messages=[];session.pending=null;session.draft='';$('#magiaChatInput').value='';saveMagiaChat(session);$('.magiaChatMenu').open=false;renderMagiaChat();$('#magiaChatInput').focus();});
  $('#magiaChatConnect').addEventListener('click',()=>{closeTimelineMagia();setHubView('settings');requestAnimationFrame(()=>document.querySelector('.magiaAgentSettings')?.scrollIntoView({behavior:'smooth',block:'start'}));});
  $('#timelineMagiaClose').addEventListener('click',closeTimelineMagia);$('#timelineMagiaScrim').addEventListener('click',closeTimelineMagia);
  $('#magiaChatForm').addEventListener('submit',event=>{event.preventDefault();sendMagiaChat();});
@@ -4159,10 +4339,10 @@ function bindMagiaChat(){
 
 /* ---------------- toast ---------------- */
 let toastTimer = 0;
-function toast(msg, type) {
-  const t = $('#toast'); t.className = 'on ' + (type || '');
+function toast(msg, type, duration) {
+  const t = $('#toast'); t.setAttribute('role',type==='err'?'alert':'status');t.setAttribute('aria-live',type==='err'?'assertive':'polite');t.className = 'on ' + (type || '');
   t.innerHTML = '<span class="ticon">' + (type === 'err' ? '!' : '✓') + '</span>' + esc(msg);
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = '', 2600);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = '', duration ?? (type==='err'?10000:2600));
 }
 
 /* ---------------- character modal ---------------- */
@@ -4305,7 +4485,7 @@ function updateModelInstallProgress(){
     const job=installs[component]||{};if(!job.status||job.status==='running')continue;
     pendingModelUpdateNotices.delete(component);
     if(job.status==='updated')toast('Update installed successfully.','ok');
-    else if(job.status==='current')toast('This model is already on the latest available version.','ok');
+    else if(job.status==='current')toast(job.message||'The configured version is installed.','ok');
     else if(job.status==='error')toast(job.message||'The update check failed.','err');
   }
 }
@@ -4370,6 +4550,7 @@ async function renderSettings() {
   const versionLabel=e.app_version?(e.app_version+(e.app_build?' · '+e.app_build:'')):'Unavailable · restart OpenMagia';
   let management={hardware:{},catalog:[],installations:[],loras:[]};
   try{management=await api('/api/models/manage');}catch(error){management.error=error.message;}
+  const speechStatus=await editorTool('speech-status').catch(()=>({installed:false}));
   settingsModelFingerprint=modelSettingsFingerprint(e);
   const hi=(e.model_installs||{}).h3||{},fi=(e.model_installs||{}).formatter||{},ri=(e.model_installs||{}).runtime||{};
   const installState=(job,ready,verb)=>job.status==='running'?{label:'',button:verb+'…',disabled:true,kind:'running'}:ready?{label:'',button:'Installed',disabled:true,kind:'ready'}:job.status==='error'?{label:'Failed',button:'Try again',disabled:false,kind:'error'}:{label:'',button:'Download',disabled:false,kind:'idle'};
@@ -4392,10 +4573,10 @@ async function renderSettings() {
   const availableItems=(management.catalog||[]).filter(item=>item.compatible);
   const available=groupModels(availableItems, item=>item.media, item=>{const job=(e.model_installs||{})[item.install_component]||{},running=job.status==='running',failed=job.status==='error',progress=Number.isFinite(job.progress)?' '+job.progress+'%':'';return '<div class="backendCard"><div class="backendTitle"><b>'+esc(modelDisplayName(item))+'</b></div><p>'+esc(item.summary)+'</p><small>'+esc(item.disk_gb+' GB disk')+'</small>'+(failed?'<small class="modelInstallError">'+esc(job.message||'Installation failed')+'</small>':'')+'<div class="backendActions">'+(item.installed?'<span>Installed</span>':item.requirements_met?'<button class="btn ghost" data-install-backend="'+esc(item.id)+'" data-install-component="'+esc(item.install_component)+'" '+(running?'disabled':'')+'>'+(running?'Downloading…'+progress:'Install')+'</button>':'<span>Unavailable on this computer</span>')+'</div></div>';},'backendGrid')||'<div class="modelUnavailable"><b>No local generation models are available for this computer.</b></div>';
   const legacyLoras=(management.loras||[]).map(item=>'<div class="loraRow" data-lora="'+esc(item.id)+'"><span><b>'+esc(item.name)+'</b><small>YuE 2 adapter · available in the music composer</small></span><button class="btn ghost danger" data-remove-lora>Remove file</button></div>').join('');
-    body.innerHTML = magiaAgentSettingsHtml() + '<article class="settingsCard modelSettings"><div class="settingsCardHead"><div><h2>Models</h2><small>Manage generation and refinement models.</small></div></div><div class="modelManagerTabs" role="tablist"><button class="on" data-model-tab="installed">Installed</button><button data-model-tab="available">Available</button><button data-model-tab="addons">Add-ons</button></div><section class="modelManagerPane on" data-model-pane="installed">'+installed+'<details class="modelConnect"><summary>Connect an existing model</summary><section class="modelSelection"><div class="modelSelectionHead"><span>Models already downloaded outside OpenMagia</span><button class="btn ghost" id="detectModels">Scan</button></div><div class="modelSelectionFields"><label><select id="detectedModelSelect" class="txt" aria-label="Installed model" disabled><option>Scanning…</option></select></label><label><select id="detectedModelRole" class="txt" aria-label="Model role" disabled><option>Role</option></select></label><button class="btn primary" id="useSelectedModel" disabled>Use</button></div><div id="detectedModelMeta" class="modelSelectionMeta"></div></section></details></section><section class="modelManagerPane" data-model-pane="available">'+available+'</section><section class="modelManagerPane" data-model-pane="addons"><div class="modelInstallOptions">'+formatterInstall+runtimeInstall+'</div><div class="loraHead"><div><b>YuE 2 adapters</b><small>Add and select an adapter directly from the music composer. H3 adapters remain unavailable.</small></div></div>'+(legacyLoras?'<div class="loraList">'+legacyLoras+'</div>':'')+'</section></article>' +
+    body.innerHTML = magiaAgentSettingsHtml() + '<article class="settingsCard modelSettings"><div class="settingsCardHead"><div><h2>Models</h2><small>Manage generation and refinement models.</small></div></div><div class="modelManagerTabs" role="tablist"><button class="on" data-model-tab="installed">Installed</button><button data-model-tab="available">Available</button><button data-model-tab="addons">Add-ons</button></div><section class="modelManagerPane on" data-model-pane="installed">'+installed+'<details class="modelConnect"><summary>Connect an existing model</summary><section class="modelSelection"><div class="modelSelectionHead"><span>Models already downloaded outside OpenMagia</span><button class="btn ghost" id="detectModels">Scan</button></div><div class="modelSelectionFields"><label><select id="detectedModelSelect" class="txt" aria-label="Installed model" disabled><option>Scanning…</option></select></label><label><select id="detectedModelRole" class="txt" aria-label="Model role" disabled><option>Role</option></select></label><button class="btn primary" id="useSelectedModel" disabled>Use</button></div><div id="detectedModelMeta" class="modelSelectionMeta"></div></section></details></section><section class="modelManagerPane" data-model-pane="available">'+available+'</section><section class="modelManagerPane" data-model-pane="addons"><div class="modelInstallOptions">'+formatterInstall+runtimeInstall+'<div class="modelInstallRow"><span><b>Local speech recognition</b><small>Whisper base · '+(speechStatus.installed?'Runtime installed; model downloads on first transcription':'Install from a clip’s Subtitles panel')+'</small></span></div>'+ '</div><div class="loraHead"><div><b>YuE 2 adapters</b><small>Add and select an adapter directly from the music composer. H3 adapters remain unavailable.</small></div></div>'+(legacyLoras?'<div class="loraList">'+legacyLoras+'</div>':'')+'</section></article>' +
     '<article class="settingsCard aboutCard"><h2>About OpenMagia</h2><p>OpenMagia is a local-first visual workspace for composing, generating, and editing AI video.</p><div class="appVersionRow"><b>Version</b><span>'+esc(versionLabel)+'</span></div><div><b>Source code</b><a href="https://github.com/davidaircloud/OpenMagia" target="_blank" rel="noopener">GitHub repository ↗</a></div><div><b>License</b><span>AGPL-3.0-only</span></div><small>OpenMagia is free software under the GNU Affero General Public License v3.0 only and comes without warranty.</small></article>'+
     '<article class="settingsCard noticesCard"><h2>Models and open-source notices</h2><div><b>MiniMax H3</b><span>© 2026 MiniMax · Community License</span></div><div><b>Qwen2.5 7B Instruct</b><span>Apache License 2.0</span></div><div><b>YuE 2 runtime</b><span>m-a-p · Apache License 2.0</span></div><div><b>YuE 2 model weights</b><span>m-a-p · CC BY-NC 4.0</span></div><div><b>h3.c</b><span>© 2026 Salvatore Sanfilippo · MIT</span></div><div><b>Qwen Image</b><span>Qwen Research License · noncommercial evaluation</span></div><div><b>FastVideo / FastH3</b><span>Apache-2.0 code · MiniMax H3 Community License weights · optional MLX backend</span></div><div><b>H3MLX</b><span>RobZombAI · MIT · experimental optional backend</span></div><div><b>ffmpeg-skill</b><span><a href="https://github.com/kajisho5/ffmpeg-skill/tree/v0.12.0" target="_blank" rel="noopener">v0.12.0</a> · © 2026 kajisho5 · MIT · workflow inspiration</span></div><div><b>ccv Metal kernels</b><span>© 2010 Liu Liu · BSD-3-Clause</span></div><div><b>llama.cpp / ggml</b><span>© 2023–2026 ggml authors · MIT</span></div><div><b>FFmpeg</b><span>LGPL 2.1+ / optional GPL components</span></div><small>OpenMagia adapts ffmpeg-skill’s typed plan-before-render and verification ideas to its own non-destructive timeline model; no ffmpeg-skill source is bundled. Full terms remain with the linked projects and model sources.</small></article>';
-  const appearance=document.createElement('article');appearance.className='settingsCard';appearance.innerHTML='<h2>Appearance</h2><label for=appearanceTheme>Theme</label><select id=appearanceTheme class=txt><option value=dark>Dark</option><option value=light>Light</option><option value=studio>Studio</option></select>';body.prepend(appearance);const theme=appearance.querySelector('select');theme.value=document.documentElement.dataset.theme;theme.addEventListener('change',()=>{document.documentElement.dataset.theme=theme.value;localStorage.setItem('openmagiaTheme',theme.value);});
+  const appearance=document.createElement('article');appearance.className='settingsCard appearanceSettings';appearance.innerHTML='<h2>Appearance</h2><label for=appearanceTheme>Theme</label><select id=appearanceTheme class=txt><option value=dark>Dark</option><option value=light>Light</option><option value=studio>Studio</option></select>';body.prepend(appearance);const theme=appearance.querySelector('select');theme.value=document.documentElement.dataset.theme;theme.addEventListener('change',()=>{document.documentElement.dataset.theme=theme.value;localStorage.setItem('openmagiaTheme',theme.value);});
   bindMagiaAgentSettings(body).catch(error=>{const status=$('#magiaConnectionStatus');if(status)status.textContent=error.message;});
   $$('[data-model-tab]',body).forEach(tab=>tab.addEventListener('click',()=>{$$('[data-model-tab]',body).forEach(x=>x.classList.toggle('on',x===tab));$$('[data-model-pane]',body).forEach(x=>x.classList.toggle('on',x.dataset.modelPane===tab.dataset.modelTab));}));
   $$('[data-install-backend]',body).forEach(button=>button.addEventListener('click',()=>{const item=(management.catalog||[]).find(entry=>entry.id===button.dataset.installBackend);if(item)openModelLicense(item);}));
@@ -4813,7 +4994,7 @@ function bindEvents() {
   $('#sharedStyleEnabled').addEventListener('change',async event=>{const enabled=event.target.checked;state.style_enabled=enabled;try{await api('/api/project',{method:'POST',body:{style_enabled:enabled}});}catch(error){toast(error.message,'err');}});
   ['#storyboardAspect','#storyboardResolution','#storyboardSteps','#storyboardSeed','#storyboardAudioMode','#storyboardAudioNotes'].forEach(id=>$(id).addEventListener('change',scheduleStoryboardSave));
   $('#storyboardQuality').addEventListener('change',()=>{const h3mlx=engine&&engine.h3_backend==='h3mlx';$('#storyboardSteps').value=({balanced:20,high:30,reference:h3mlx?30:50})[$('#storyboardQuality').value]||30;scheduleStoryboardSave();});
-  document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;if($('#musicLyricsSheet').classList.contains('on'))closeMusicLyricsSheet();else if($('#modelLicenseSheet').classList.contains('on'))closeModelLicense();else if($('#modelUninstallSheet').classList.contains('on'))closeModelUninstall();else if($('#timelineMagiaSheet').classList.contains('on'))closeTimelineMagia();else if($('#continuityReviewSheet').classList.contains('on'))closeContinuityReview();else if($('#storyboardReferencePicker').classList.contains('on'))closeStoryboardReferencePicker();else if($('#magiaSheet').classList.contains('on'))closeMagia();else if($('#storyboardWorkspace').classList.contains('on')&&!storyboardSubmitting)closeStoryboard();});
+  document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;if($('#magiaEditsSheet')?.classList.contains('on'))closeMagiaEdits();else if($('#musicLyricsSheet').classList.contains('on'))closeMusicLyricsSheet();else if($('#modelLicenseSheet').classList.contains('on'))closeModelLicense();else if($('#modelUninstallSheet').classList.contains('on'))closeModelUninstall();else if($('#timelineMagiaSheet').classList.contains('on'))closeTimelineMagia();else if($('#continuityReviewSheet').classList.contains('on'))closeContinuityReview();else if($('#storyboardReferencePicker').classList.contains('on'))closeStoryboardReferencePicker();else if($('#magiaSheet').classList.contains('on'))closeMagia();else if($('#storyboardWorkspace').classList.contains('on')&&!storyboardSubmitting)closeStoryboard();});
   $('#genAspect').addEventListener('change',e=>setProjectAspect(e.target.value));
   $('#sharedStyleExpand').addEventListener('click',()=>{const body=$('#sharedStyleBody'),card=$('#sharedStyleDetails'),expanded=body.hidden;body.hidden=!expanded;card.classList.toggle('expanded',expanded);$('#sharedStyleExpand').setAttribute('aria-expanded',expanded?'true':'false');if(expanded)requestAnimationFrame(()=>$('#genStyle').focus({preventScroll:true}));});
   $('#styleRefineBtn').addEventListener('click', async event => {event.preventDefault();event.stopPropagation();
@@ -4956,7 +5137,7 @@ init();
 
 /* Editor tools live in the existing Clip, Color, Media and Magia panels. */
 async function editorTool(action,body={}){return api('/api/editor/'+action,{method:'POST',body:{project:state?.slug,...body}});}
-function toolButton(label,action){const button=document.createElement('button');button.type='button';button.className='btn ghost';button.textContent=label;button.addEventListener('click',()=>Promise.resolve(action(button)).catch(e=>toast(e.message,'err')));return button;}
+function toolButton(label,action){const button=document.createElement('button');button.type='button';button.className='btn ghost';button.textContent=label;button.addEventListener('click',()=>Promise.resolve().then(()=>action(button)).catch(e=>toast(e.message,'err')));return button;}
 async function watchEditorJob(job,host){
  const row=div('editorJob');row.setAttribute('role','status');const text=document.createElement('span');row.appendChild(text);
  const cancel=toolButton('Cancel',async()=>{await editorTool('job',{id:job.id,cancel:true});});row.appendChild(cancel);host.appendChild(row);
@@ -4966,13 +5147,29 @@ async function watchEditorJob(job,host){
 function subtitleField(c,m){
  const field=div('field subtitleField'),heading=document.createElement('label');heading.textContent='Subtitles & footage search';field.appendChild(heading);
  field.appendChild(toggleRow('Show word subtitles',!!c.subtitles,value=>putClip(c,{subtitles:value})));
- field.appendChild(toolButton('Install local speech recognition',async button=>{button.disabled=true;try{await watchEditorJob(await editorTool('install-speech'),field);toast('Local speech recognition installed','ok');}finally{button.disabled=false;}}));
+ if(c.subtitles&&m.transcript?.words?.some(word=>word.start<c.out&&word.end>c.in)){
+  field.appendChild(toolButton('Move word subtitles to caption layer',()=>captionEdit({action:'create',clip_ids:[c.id],display:'word'})));
+ }
+ const speech=toolButton('Install local speech recognition',async button=>{
+  button.disabled=true;
+  try{
+   await watchEditorJob(await editorTool('install-speech'),field);
+   if(!(await editorTool('speech-status')).installed)throw new Error('Speech recognition installation could not be verified.');
+   button.remove();
+  }catch(error){button.disabled=false;throw error;}
+ });
+ speech.hidden=true;
+ field.appendChild(speech);
+ editorTool('speech-status').then(status=>{
+  if(status.installed)speech.remove();
+  else speech.hidden=false;
+ }).catch(()=>{speech.hidden=false;});
  field.appendChild(toolButton(m.transcript?'Transcribe again':'Generate word subtitles',async button=>{button.disabled=true;const project=state.slug;try{await watchEditorJob(await editorTool('transcribe',{media_id:m.id}),field);if(state.slug===project){await putClip(c,{subtitles:true});await refresh(true);}toast('Word timestamps ready for review','ok');}finally{button.disabled=false;}}));
  field.appendChild(toolButton('Index what’s on screen',async button=>{button.disabled=true;try{await watchEditorJob(await editorTool('index-screen',{media_id:m.id}),field);await refresh(true);toast('Screen search ready','ok');}finally{button.disabled=false;}}));
- if(m.transcript){
+ if(m.transcript?.words?.length){
   const note=document.createElement('small');note.textContent=(m.transcript.review_required?'Review word timing, especially quiet or overlapping speech. ':'')+'Times below are source seconds.';field.appendChild(note);
   const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Edit words & timing';details.appendChild(summary);const list=div('subtitleWords');details.appendChild(list);field.appendChild(details);
-  let page=0;const words=m.transcript.words.map(w=>({...w}));const draw=()=>{list.replaceChildren();for(let i=page*60;i<Math.min(words.length,(page+1)*60);i++){const word=words[i],row=div('subtitleWord');for(const key of ['word','start','end']){const input=document.createElement('input');input.className='txt';input.type=key==='word'?'text':'number';input.value=word[key];input.setAttribute('aria-label',key+' for word '+(i+1));if(key!=='word'){input.step='.01';input.min='0';}input.addEventListener('change',()=>word[key]=key==='word'?input.value:+input.value);row.appendChild(input);}row.appendChild(toolButton('▶',()=>{seekTo(c.start+clipTimelineTime(c,word.start));}));list.appendChild(row);}const navigation=div('seg');if(page>0)navigation.appendChild(toolButton('Previous',()=>{page--;draw();}));if((page+1)*60<words.length)navigation.appendChild(toolButton('Next',()=>{page++;draw();}));list.appendChild(navigation);};draw();
+  let page=0;const words=m.transcript.words.map(w=>({...w}));const draw=()=>{list.replaceChildren();for(let i=page*60;i<Math.min(words.length,(page+1)*60);i++){const word=words[i],row=div('subtitleWord');for(const key of ['word','start','end']){const input=document.createElement('input');input.className='txt';input.type=key==='word'?'text':'number';input.value=word[key];input.setAttribute('aria-label',key+' for word '+(i+1));if(key!=='word'){input.step='.01';input.min='0';}input.addEventListener('change',()=>word[key]=key==='word'?input.value:+input.value);row.appendChild(input);}row.appendChild(toolButton('▶',()=>{seekTo(c.start+clipTimelineTime(c,word.start));}));list.appendChild(row);}const navigation=div('subtitlePagination');if(page>0)navigation.appendChild(toolButton('Previous',()=>{page--;draw();}));if((page+1)*60<words.length)navigation.appendChild(toolButton('Next',()=>{page++;draw();}));if(navigation.childElementCount)list.appendChild(navigation);};draw();
   details.appendChild(toolButton('Save words',async()=>{await editorTool('words',{media_id:m.id,words});await refresh(true);toast('Subtitle timing saved','ok');}));
  }
  for(const format of ['srt','vtt'])field.appendChild(toolButton('Export '+format.toUpperCase(),async()=>{const result=await editorTool('subtitles',{format});const url=URL.createObjectURL(new Blob([result.text],{type:'text/plain;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download=(state.name||'subtitles')+'.'+format;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}));
@@ -4992,7 +5189,8 @@ function colorManagementField(c){
  const note=document.createElement('small');note.textContent='Rec.709 working space and export. PQ/HLG are tone-mapped; camera Log uses its input LUT. Render preview to check LUTs and color accurately.';field.appendChild(note);return field;
 }
 function drawSubtitles(ctx,t){
- const active=[];for(const track of state.tracks){if(track.muted)continue;for(const c of track.clips){if(!c.subtitles||c.muted||t<c.start||t>=c.start+clipDuration(c))continue;const source=clipSourceTime(c,t-c.start),m=mediaById(c.mediaId),word=m?.transcript?.words.find(w=>source>=w.start&&source<w.end);if(word)active.push(word.word);}}
+ drawCaptionOverlays(ctx,t);
+ const active=[];for(const track of state.tracks){if(track.muted&&track.kind==='video')continue;for(const c of track.clips){if(!c.subtitles||t<c.start||t>=c.start+clipDuration(c))continue;const source=clipSourceTime(c,t-c.start),m=mediaById(c.mediaId),word=m?.transcript?.words.find(w=>source>=w.start&&source<w.end);if(word)active.push(word.word);}}
  if(!active.length)return;ctx.save();const size=Math.max(18,Math.round(state.canvas.height*.05));ctx.font='600 '+size+'px sans-serif';ctx.textAlign='center';ctx.textBaseline='bottom';ctx.lineJoin='round';ctx.lineWidth=size*.14;ctx.strokeStyle='black';ctx.fillStyle='white';const text=active.join(' '),x=state.canvas.width/2,y=state.canvas.height*.9;ctx.strokeText(text,x,y,state.canvas.width*.9);ctx.fillText(text,x,y,state.canvas.width*.9);ctx.restore();
 }
 async function renderFootageMatches(grid,query){
@@ -5042,4 +5240,535 @@ async function bindMagiaAgentSettings(body){
  el('magiaDownloadMcp').addEventListener('click',()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(setup.configuration,null,2)],{type:'application/json'})),link=document.createElement('a');link.href=url;link.download='openmagia-mcp.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
  el('magiaMcpToolNames').textContent='Available tools: '+setup.tools.join(', ')+'.';
  el('magiaTestMcp').addEventListener('click',async()=>{const button=el('magiaTestMcp'),status=el('magiaMcpStatus');button.disabled=true;status.textContent='Testing MCP…';try{const result=await editorTool('mcp-test');status.textContent=result.message+' '+result.tools+' tools available.';}catch(error){status.textContent=error.message;}finally{button.disabled=false;}});
+}
+
+/* First-class caption lanes; original source transcripts remain separate. */
+const captionView={project:null,key:'',cues:[],tracks:[],defaults:{},pending:false};
+const captionFrames=new Map();let captionFonts=null;
+function ensureCaptionManifest(){
+ if(!state)return;const key=JSON.stringify([state.slug,state.captionTracks,state.captionStyle,state.tracks.map(t=>[t.id,t.muted,t.clips.map(c=>[c.id,c.captionSourceId,c.start,c.in,c.out,c.speed,c.muted])]),state.media.map(m=>[m.id,m.transcript?.user_edited_at,m.transcript?.job_id,m.transcript?.words])]);
+ if(captionView.key===key)return;captionView.key=key;captionView.project=state.slug;captionView.cues=[];captionView.tracks=[];
+ if(!state.captionTracks?.length)return;
+ const project=state.slug;editorTool('captions',{project}).then(data=>{if(project!==state.slug||captionView.key!==key)return;captionView.cues=data.cues;captionView.tracks=data.tracks;captionView.defaults=data.defaults;timelineRenderKey='';renderTimeline();renderInspector();drawNow();}).catch(e=>toast(e.message,'warn'));
+}
+function captionCueById(id){return state.captionTracks?.flatMap(t=>t.cues).find(c=>c.id===id);}
+async function captionEdit(body){await editorTool('caption-edit',{project:state.slug,...body});await refresh(true);captionView.key='';ensureCaptionManifest();renderInspector();}
+function highlightCaptionOwner(id,on){
+ for(const clip of document.querySelectorAll('[data-clip]')){
+  if(clip.dataset.clip===id)clip.classList.toggle('captionOwnerHighlight',on);
+ }
+}
+function renderCaptionLanes(rows){
+ for(const track of captionView.tracks){const cues=captionView.cues.filter(c=>c.track_id===track.id);if(!cues.length)continue;
+  const row=div('tlrow captionRow'),head=div('tlhead'),name=div('nm');name.textContent=track.name||'Captions';head.appendChild(name);row.appendChild(head);
+  const lane=div('tlane captionLane');for(const cue of cues){const button=document.createElement('button');button.type='button';button.className='captionCue'+(sel?.type==='caption'&&sel.id===cue.id?' sel':'');button.dataset.caption=cue.id;if(cue.owner_clip_id)button.dataset.ownerClip=cue.owner_clip_id;
+  button.textContent=cue.text;
+  const owner=cue.owner_clip_id&&findClip(cue.owner_clip_id);
+  if(owner){
+   button.classList.add('linked');
+   const source=state.media.find(item=>item.id===owner.mediaId);
+   button.title=cue.text+' · Linked to '+(source?.name||'clip');
+   button.setAttribute('aria-label',button.title);
+   button.addEventListener('pointerenter',()=>highlightCaptionOwner(owner.id,true));
+   button.addEventListener('pointerleave',()=>highlightCaptionOwner(owner.id,false));
+  }else button.title=cue.text;button.style.left=(cue.start*pxPerSec)+'px';button.style.width=Math.max(16,(cue.end-cue.start)*pxPerSec)+'px';button.addEventListener('click',e=>{e.stopPropagation();select({type:'caption',id:cue.id});if(owner)highlightCaptionOwner(owner.id,true);});lane.appendChild(button);}lane.addEventListener('pointerdown',e=>{if(e.target===lane)seekFromTimelinePointer(e,lane);});row.appendChild(lane);rows.appendChild(row);
+ }
+}
+function captionSuggestions(host,c){
+ const actions=div('captionSuggestions');for(const [label,message] of [['Add dialogue captions','Add editable dialogue captions.'],['Suggest on-screen copy','Suggest captions for this video.'],['Style for readability','Make the captions bold with a black background.']]){const button=magiaChatAction(label,()=>{if(c)sel={type:'clip',id:c.id};openTimelineMagia();sendMagiaChat(message);},'btn ghost');actions.appendChild(button);}host.appendChild(actions);
+}
+function captionClipField(c,m){
+ const field=div('field captionClipField'),heading=document.createElement('label');heading.textContent='Captions & on-screen text';field.appendChild(heading);
+ const help=document.createElement('p');help.className='d';help.textContent='Edit attached text below, or add another text layer.';field.appendChild(help);
+ if(m.transcript?.words?.length){const display=document.createElement('select');display.className='txt';display.setAttribute('aria-label','Caption grouping');for(const [v,label] of [['phrase','Short phrases'],['word','One word at a time']]){const option=document.createElement('option');option.value=v;option.textContent=label;display.appendChild(option);}field.appendChild(display);field.appendChild(toolButton('Create editable captions',()=>captionEdit({action:'create',clip_ids:[c.id],display:display.value,append:true})));}
+ const layerOrder=new Map((state.captionTracks||[]).flatMap(track=>track.cues).map((cue,index)=>[cue.id,index]));
+ const existing=captionView.cues.filter(cue=>cue.owner_clip_id===c.id).sort((a,b)=>(layerOrder.get(a.id)??0)-(layerOrder.get(b.id)??0));
+ const seen=new Set();
+ for(const cue of existing){
+  if(seen.has(cue.id))continue;seen.add(cue.id);
+  const card=div('magiaChatProposal clipTextLayer');card.dataset.clipOwner=c.id;const label=document.createElement('strong');label.textContent='Text '+seen.size;
+  const text=document.createElement('textarea');text.className='txt';text.value=cue.text;text.setAttribute('aria-label','Text '+seen.size+' content');
+  let timer=0,lastSaved=text.value,saving=Promise.resolve();
+  const save=()=>{clearTimeout(timer);const value=text.value;if(value===lastSaved)return;lastSaved=value;saving=saving.then(()=>captionEdit({action:'update',scope:{cue_ids:[cue.id]},fields:{text:value}})).catch(error=>{lastSaved=null;toast(error.message,'err');});};
+  text.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(save,350);});text.addEventListener('change',save);
+  const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Style text '+seen.size;details.appendChild(summary);details.className='attachedTextStyle';
+  const key=state.slug+':'+cue.id;details.open=expandedTextStyles.has(key);
+  const editor=div('attachedTextEditor');details.appendChild(editor);
+  const fill=()=>{if(details.open&&!editor.children.length)renderCaptionInspector(editor,cue.id,{embedded:true});};fill();
+  // Restoring an open section also emits toggle. Only an explicit summary
+  // activation may change selection; delayed layout events must never steal it.
+  summary.addEventListener('click',event=>{event.preventDefault();const open=!details.open;if(open)expandedTextStyles.add(key);else expandedTextStyles.delete(key);if(open&&(sel?.type!=='caption'||sel.id!==cue.id)){select({type:'caption',id:cue.id});return;}details.open=open;fill();});
+  details.addEventListener('toggle',()=>{if(!details.isConnected)return;if(details.open)expandedTextStyles.add(key);else expandedTextStyles.delete(key);fill();});
+  const head=div('clipTextLayerHead'),remove=toolButton('×',()=>captionEdit({action:'delete',scope:{cue_ids:[cue.id]}}));remove.className='animationRemove captionDelete';remove.title='Delete this text layer';remove.setAttribute('aria-label','Delete text '+seen.size);head.append(label,remove);card.append(head,text,details);field.appendChild(card);
+ }
+ const add=toolButton('Add text layer',async button=>{
+  button.disabled=true;
+  try{await captionEdit({action:'create',mode:'editorial',clip_ids:[c.id],text:'',append:true,draft:true});
+   const until=performance.now()+3000;
+   const focus=()=>{if(sel?.type!=='clip'||sel.id!==c.id)return;const input=$('#inspBody [aria-label="Text '+(seen.size+1)+' content"]');if(input)input.focus();else if(performance.now()<until)requestAnimationFrame(focus);};focus();
+  }finally{button.disabled=false;}
+ });field.appendChild(add);captionSuggestions(field,c);return field;
+}
+function renderCaptionInspector(body,id,{embedded=false}={}){
+ const cue=captionCueById(id),resolved=captionView.cues.find(c=>c.id===id);if(!cue){body.textContent='This caption was removed.';return;}body.classList.add('captionInspector');
+ if(!embedded){const head=div('clipTextLayerHead'),title=document.createElement('h3'),remove=toolButton('×',()=>captionEdit({action:'delete',scope:{cue_ids:[id]}}));title.textContent='Caption';remove.className='animationRemove captionDelete';remove.title='Delete this caption';remove.setAttribute('aria-label','Delete this caption');head.append(title,remove);body.appendChild(head);}
+ const target=()=>({cue_ids:[id]});
+ const text=document.createElement('textarea');text.className='txt captionText';text.setAttribute('aria-label','Caption text');text.value=cue.text;text.rows=3;text.addEventListener('change',()=>captionEdit({action:'update',scope:{cue_ids:[id]},fields:{text:text.value}}));
+ const style={...captionView.defaults,...(state.captionStyle||{}),...(cue.style||{})};
+ const edit=patch=>captionEdit({action:'style',scope:target(),style:patch});
+ const toolbar=div('captionTextToolbar');toolbar.setAttribute('role','group');toolbar.setAttribute('aria-label','Text formatting');
+ for(const [key,label,glyph] of [['bold','Bold','B'],['italic','Italic','I']]){
+  const button=toolButton(glyph,()=>edit({[key]:!style[key]}));
+  button.classList.add('captionFormat',key);button.title=label;
+  button.setAttribute('aria-label',label);button.setAttribute('aria-pressed',String(!!style[key]));
+  toolbar.appendChild(button);
+ }
+ for(const [value,label,glyph] of [['left','Align left','≡'],['center','Align center','☰'],['right','Align right','≡']]){
+  const button=toolButton(glyph,()=>edit({align:value}));button.setAttribute('aria-label',label);
+  button.setAttribute('aria-pressed',String(style.align===value));toolbar.appendChild(button);
+ }
+ if(!embedded)body.appendChild(text);body.appendChild(toolbar);
+ const color=(label,key)=>{
+  const row=div('captionColor'),lab=document.createElement('label'),controls=div('captionColorControls'),input=document.createElement('input'),hex=document.createElement('input');lab.textContent=label;
+  input.type='color';input.value=style[key]||'#ffffff';input.setAttribute('aria-label',label);
+  hex.type='text';hex.className='txt captionColorHex';hex.value=input.value.toUpperCase();hex.maxLength=7;hex.setAttribute('aria-label',label+' hex');
+  const save=value=>{if(!/^#[0-9a-f]{6}$/i.test(value)){hex.value=input.value.toUpperCase();toast('Use a color such as #FF88CC.','err');return;}input.value=value;hex.value=value.toUpperCase();const patch={[key]:value};if(key==='background')patch.background_opacity=style.background_opacity||.8;if(key==='glow_color')patch.glow=style.glow||12;edit(patch).catch(error=>toast(error.message,'err'));};
+  input.addEventListener('change',()=>save(input.value));hex.addEventListener('change',()=>save(hex.value));controls.append(input,hex);row.append(lab,controls);body.appendChild(row);
+ };
+ const presets=div('captionPresets');
+ const effectOptions=[
+  ['Clean',!style.bold&&!style.stroke&&!style.background_opacity&&!style.glow,{bold:false,stroke:0,background_opacity:0,glow:0}],
+  ['Social',!!style.bold&&+style.stroke>0,{bold:true,stroke:2}],
+  ['Boxed',+style.background_opacity>0,{background_opacity:.8}],
+  ['Glow',+style.glow>0,{glow:12}]
+ ];
+ for(const [label,active,patch] of effectOptions){
+  const button=toolButton(label,()=>edit(active&&label!=='Clean'?(label==='Boxed'?{background_opacity:0}:label==='Glow'?{glow:0}:{bold:false,stroke:0}):patch));
+  button.setAttribute('aria-pressed',String(active));button.classList.toggle('on',active);
+  const check=document.createElement('span');check.className='captionEffectCheck';check.setAttribute('aria-hidden','true');check.textContent=active?'✓':'';button.prepend(check);
+  if(label==='Glow')button.style.textShadow='0 0 8px currentColor';presets.appendChild(button);
+ }
+ body.appendChild(presets);
+ color('Text color','fill');color('Background color','background');color('Glow color','glow_color');
+
+ if(!cue.binding){
+ const timing=div('captionTiming');for(const [key,label] of [['start','Show at (s)'],['end','Hide at (s)']]){const input=document.createElement('input');input.className='txt';input.type='number';input.step='.01';input.min=0;input.value=(resolved?.[key]??cue[key]).toFixed(2);input.setAttribute('aria-label','Caption '+label.toLowerCase());input.addEventListener('change',()=>captionEdit({action:'update',scope:{cue_ids:[id]},fields:{start:key==='start'?+input.value:(resolved?.start??cue.start),end:key==='end'?+input.value:(resolved?.end??cue.end)}}));const wrap=document.createElement('label');wrap.textContent=label;wrap.appendChild(input);timing.appendChild(wrap);}body.appendChild(timing);}
+
+ else {const timing=document.createElement('p');timing.className='d';timing.textContent='Visible with clip · '+(resolved?.start??cue.start).toFixed(2)+'–'+(resolved?.end??cue.end).toFixed(2)+'s';body.appendChild(timing);}
+ const note=document.createElement('p');note.className='d';note.textContent=cue.binding?'Linked timing, animation and visual effects follow this clip. Detach to edit independently.':'This cue uses sequence timing.';body.appendChild(note);
+ const font=document.createElement('select');font.className='txt captionFont';font.setAttribute('aria-label','Installed caption font');const loading=document.createElement('option');loading.textContent='Reading installed fonts…';font.appendChild(loading);toolbar.prepend(font);
+ const fillFonts=data=>{font.replaceChildren();const families=[...new Set(data.faces.map(f=>f.family))];for(const family of families){const face=data.faces.find(f=>f.family===family&&!f.bold&&!f.italic)||data.faces.find(f=>f.family===family);const option=document.createElement('option');option.value=face.id;option.textContent=family;option.style.fontFamily=JSON.stringify(family);const current=data.faces.find(f=>f.id===(style.font||data.default));option.selected=current?.family===family;font.appendChild(option);} font.addEventListener('change',()=>edit({font:font.value}));};
+ if(captionFonts)fillFonts(captionFonts);else editorTool('fonts').then(data=>{captionFonts=data;fillFonts(data);}).catch(e=>{loading.textContent=e.message;});
+ const number=(label,key,min,max,step=1)=>{const control=precisionRangeField(label,style[key]??0,min,max,step,()=>{},value=>edit({[key]:value}));body.appendChild(control);};
+
+ const typographyGrid=div('captionTypography');toolbar.after(typographyGrid);
+ const typography=(label,key,value,min,max,step,convert=value=>value)=>{
+  const wrap=document.createElement('label');wrap.textContent=label;
+  const input=document.createElement('input');input.type='number';input.className='txt';input.value=value;input.min=min;input.max=max;input.step=step;input.setAttribute('aria-label',label);
+  input.addEventListener('change',()=>edit({[key]:convert(+input.value)}));wrap.appendChild(input);typographyGrid.appendChild(wrap);
+ };
+ typography('Size','size',+(state.canvas.height*style.size/100).toFixed(1),1,state.canvas.height/5,.5,value=>value*100/state.canvas.height);
+ typography('Spacing','kerning',style.kerning||0,-10,50,.5);
+ typography('Line spacing','line_spacing',style.line_spacing??.15,0,2,.05);
+ number('Position X (%)','x',0,100);number('Position Y (%)','y',0,100);number('Text width (%)','width',10,100);
+ const appearance=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Background, stroke, shadow & glow';appearance.appendChild(summary);const start=body.children.length;
+ number('Background opacity','background_opacity',0,1,.05);number('Background padding','padding',0,2,.05);number('Stroke width','stroke',0,20,.5);color('Stroke color','stroke_color');number('Shadow blur','shadow_blur',0,100);number('Shadow offset X','shadow_x',-100,100);number('Shadow offset Y','shadow_y',-100,100);color('Shadow color','shadow_color');number('Glow','glow',0,100);
+ while(body.children.length>start)appearance.appendChild(body.children[start]);body.appendChild(appearance);
+ captionSuggestions(body,null);
+ const actions=div('captionEndActions'),reset=toolButton('Reset selected caption appearance',()=>captionEdit({action:'style',scope:target(),reset:true}));actions.appendChild(reset);
+ if(cue.binding){const detach=toolButton('Detach caption',()=>captionEdit({action:'detach',scope:{cue_ids:[id]}}));detach.classList.add('danger');actions.appendChild(detach);}body.appendChild(actions);
+}
+function drawCaptionOverlays(ctx,t){
+ for(const cue of captionView.cues.filter(cue=>cue.text.trim()&&cue.start<=t&&t<cue.end)){
+  const owner=cue.owner_clip_id&&findClip(cue.owner_clip_id);
+  const parent=owner?{zoom:owner.zoom,position:owner.position,keyframes:owner.keyframes,transformLayers:owner.transformLayers,motion:owner.motion,color:owner.color,blur:owner.blur,mask:owner.mask,transition:owner.transition}:null;
+  const dynamic=owner&&(owner.keyframes||(owner.transformLayers||[]).length||(owner.motion?.type&&owner.motion.type!=='none')||transitionItems(owner).length);
+  const key=JSON.stringify([state.slug,cue.id,cue.text,cue.style,parent,dynamic||cue.style.inherit_fades?Math.floor(t*24):null]);
+  let cached=captionFrames.get(key);
+  if(captionDragSnapshot?.id===cue.id){
+   const snap=captionDragSnapshot;
+   ctx.drawImage(snap.image,(cue.style.x-snap.x)*state.canvas.width/100*snap.zoom,(cue.style.y-snap.y)*state.canvas.height/100*snap.zoom,state.canvas.width,state.canvas.height);
+   continue;
+  }
+  if(cached?.image?.complete&&cached.image.naturalWidth){
+   ctx.drawImage(cached.image,0,0,state.canvas.width,state.canvas.height);cue.renderedImage=cached.image;
+   continue;
+  }
+  if(!cached){
+   cached={pending:true};captionFrames.set(key,cached);const project=state.slug;
+   editorTool('caption-frame',{project,time:(Math.floor(t*24)+.5)/24,cue_id:cue.id}).then(data=>{
+    if(project!==state?.slug)return;
+    const image=new Image();image.onload=()=>{
+    const mask=document.createElement('canvas');mask.width=image.naturalWidth;mask.height=image.naturalHeight;
+    const context=mask.getContext('2d');context.drawImage(image,0,0);
+    const pixels=context.getImageData(0,0,mask.width,mask.height).data;
+    let left=mask.width,top=mask.height,right=0,bottom=0;
+    for(let y=0;y<mask.height;y++)for(let x=0;x<mask.width;x++){
+     if(pixels[(y*mask.width+x)*4+3]>8){left=Math.min(left,x);top=Math.min(top,y);right=Math.max(right,x);bottom=Math.max(bottom,y);}
+    }
+    image.captionBounds={left,top,right,bottom};cached.image=image;drawNow();
+   };image.src=mediaPathUrl(data.url);
+   }).catch(error=>toast(error.message,'err'));
+   if(captionFrames.size>250)captionFrames.delete(captionFrames.keys().next().value);
+  }
+  if(cue.renderedImage)ctx.drawImage(cue.renderedImage,0,0,state.canvas.width,state.canvas.height);
+ }
+}
+
+let captionDragSnapshot=null;
+let captionDragging=false;
+function renderCaptionHandle(){
+ let handle=$('#captionDragHandle');if(!handle){handle=document.createElement('button');handle.id='captionDragHandle';handle.type='button';handle.setAttribute('aria-label','Drag caption position');handle.title='Drag to position this caption';handle.textContent='';$('#previewStage').appendChild(handle);
+ handle.addEventListener('pointerdown',e=>{if(sel?.type!=='caption'||playing)return;e.preventDefault();e.stopPropagation();const cue=captionView.cues.find(c=>c.id===sel.id);if(!cue||!cue.renderedImage)return;const parent=cue.owner_clip_id&&findClip(cue.owner_clip_id),zoom=parent?clipMotion(parent,playTime-parent.start).zoom:1;captionDragSnapshot={id:cue.id,image:cue.renderedImage,x:cue.style.x,y:cue.style.y,zoom};const r=$('#preview').getBoundingClientRect(),x=cue.style.x,y=cue.style.y,startX=e.clientX,startY=e.clientY;captionDragging=true;inspectorControlActive=true;
+ const move=ev=>{cue.style={...cue.style,x:clamp(x+(ev.clientX-startX)/r.width*100/zoom,0,100),y:clamp(y+(ev.clientY-startY)/r.height*100/zoom,0,100)};drawNow();};
+ const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);captionDragging=false;inspectorControlActive=false;captionEdit({action:'style',scope:{cue_ids:[cue.id]},style:{x:cue.style.x,y:cue.style.y}}).finally(()=>{captionDragSnapshot=null;drawNow();}).catch(e=>toast(e.message,'err'));};window.addEventListener('pointermove',move);window.addEventListener('pointerup',up,{once:true});
+ });}
+ const cue=!playing&&sel?.type==='caption'&&captionView.cues.find(c=>c.id===sel.id&&playTime>=c.start&&playTime<c.end);handle.hidden=!cue;if(!cue)return;const cv=$('#preview').getBoundingClientRect(),stage=$('#previewStage').getBoundingClientRect();const bounds=cue.renderedImage?.captionBounds;
+ const deltaX=captionDragSnapshot?.id===cue.id?(cue.style.x-captionDragSnapshot.x)*cv.width/100*captionDragSnapshot.zoom:0;
+ const deltaY=captionDragSnapshot?.id===cue.id?(cue.style.y-captionDragSnapshot.y)*cv.height/100*captionDragSnapshot.zoom:0;
+ const left=bounds?bounds.left/state.canvas.width*cv.width:cv.width*(cue.style.x-cue.style.width/2)/100;
+ const top=bounds?bounds.top/state.canvas.height*cv.height:cv.height*cue.style.y/100-20;
+ const width=bounds?(bounds.right-bounds.left)/state.canvas.width*cv.width:cv.width*cue.style.width/100;
+ const height=bounds?(bounds.bottom-bounds.top)/state.canvas.height*cv.height:40;
+ handle.style.width=(width+12)+'px';handle.style.height=(height+12)+'px';
+ handle.style.left=(cv.left-stage.left+left+deltaX-6)+'px';
+ handle.style.top=(cv.top-stage.top+top+deltaY-6)+'px';
+}
+
+/* Visual storyboard review and production use the existing generation queue. */
+const productionView={project:null,key:'',data:null,pending:false};let productionManual=false, productionReview=null, castReview=null;
+async function showProductionProposal(body){
+ openTimelineMagia('storyboard');const session=magiaChatSession();if(session.busy)return;session.busy=true;session.pending=null;session.busyLabel=body.action==='suggest-characters'?'Finding recurring characters…':'Preparing storyboard changes…';renderMagiaChat();
+ try{const result=await editorTool('production-propose',{project:session.project,...body});session.pending=result.proposal;magiaChatAdd(session,'assistant','Review these storyboard changes before applying.',{proposal:result.proposal});return true;}
+ catch(error){magiaChatAdd(session,'assistant',error.message);return false;}
+ finally{session.busy=false;saveMagiaChat(session);if(activeMagiaSession(session))renderMagiaChat();}
+}
+
+async function useProductionRequest(id){const request=productionView.data?.requests.find(r=>r.id===id),result=await editorTool('production-use',{request_id:id});openTimelineMagia(['extend','regenerate'].includes(request?.action)?'timeline':'storyboard');const session=magiaChatSession();session.pending=result.proposal;magiaChatAdd(session,'assistant','Review the new sequence placement, captions and soundtrack. Your current edit remains available.',{proposal:result.proposal});}
+async function productionEdit(body){await editorTool('production-edit',body);await refresh(true);productionView.key='';ensureProductionView();}
+function ensureProductionView(){
+ if(!state)return;if(productionView.project!==state.slug){productionView.project=state.slug;productionView.data=null;productionView.key='';productionManual=false;productionReview=null;}const key=JSON.stringify([state.slug,state.productionBoard,state.productionRequests,state.characters,state.scenes.filter(s=>s.production).map(s=>[s.id,s.status,s.mediaId,s.error]),state.media.map(m=>[m.id,m.src]),engine?.progress]);if(key===productionView.key)return;productionView.key=key;
+ if(!state.productionBoard&&!state.productionRequests?.length){productionView.data=null;renderProductionBoard();return;}
+ const slug=state.slug;editorTool('production-state').then(data=>{if(state.slug!==slug||productionView.key!==key)return;productionView.data=data;renderProductionBoard();if($('#timelineMagiaSheet').classList.contains('on'))renderMagiaChat();timelineRenderKey='';renderTimeline();}).catch(e=>toast(e.message,'warn'));
+}
+function productionBusy(request){return request&&!['cancelled','used'].includes(request.status)&&((request.jobs||[]).some(j=>['queued','running'].includes(j.status))||(!request.jobs?.length&&['approved','dispatching','queued','running'].includes(request.status)));}
+function productionRequestFor(id,kind){return [...(productionView.data?.requests||[])].reverse().find(r=>(kind==='characters'?r.action==='characters':kind==='video'?r.action==='produce':r.action==='previews')&&(r.shot_ids||[]).includes(id)&&productionBusy(r)&&(!r.jobs?.length||r.jobs.some(j=>j.shot_id===id&&['queued','running'].includes(j.status))));}
+
+function productionPhase(progress){const phase=String(progress?.phase||'').toLowerCase();let label=/text|qwen|vision|prompt/.test(phase)?'Preparing scene':/decode|vae/.test(phase)?'Decoding frames':/denois|sampl|enqueue/.test(phase)?'Rendering':/load|weight|transformer|adaln/.test(phase)?'Loading model':/audio|music/.test(phase)?'Generating sound':/encod|mux|sav/.test(phase)?'Saving video':'Processing';if(progress?.total)label+=' · '+Math.round(Math.max(0,Math.min(1,progress.completed/progress.total))*100)+'%';return label;}
+function productionLook(value){return value==='sketch'?'Animated sketch':value==='realistic'?'Photorealistic':'Scene’s visual style';}
+function productionProgress(host,status,text){const line=div('productionProgress');line.setAttribute('role','status');if(['running','queued','approved'].includes(status)){const spinner=div('productionSpinner');spinner.setAttribute('aria-hidden','true');line.appendChild(spinner);}const label=document.createElement('span');label.textContent=text||({running:'Generating…',queued:'Waiting in queue',approved:'Preparing…',ready:'Ready',error:'Generation failed'}[status]||'Not generated');line.appendChild(label);host.appendChild(line);}
+async function cancelProduction(request,sceneId){await editorTool('production-cancel',{request_id:request.id,...(sceneId?{scene_id:sceneId}:{})});await refresh(true);productionView.key='';ensureProductionView();}
+const productionCommands=new Set();
+async function startProductionPreview(body){
+ const project=state.slug,key=project+':'+JSON.stringify(body);if(productionCommands.has(key))return;productionCommands.add(key);
+ try{await editorTool('production-edit',{project,...body});await refresh(true);productionView.key='';ensureProductionView();}
+ finally{productionCommands.delete(key);}
+}
+function productionGenerateButton(label,body,request,sceneId){const button=magiaChatAction(request?'Cancel generation':label,()=>request?cancelProduction(request,sceneId):['previews','characters'].includes(body.action)?startProductionPreview(body):showProductionProposal(body),'btn '+(request?'ghost':'primary'));if(request)button.setAttribute('aria-label','Cancel generation'+(sceneId?' for this scene':''));return button;}
+function renderProductionBoard(){
+ const workspace=$('#storyboardWorkspace');if(!workspace?.classList.contains('on'))return;const body=$('.storyboardBody');let root=$('#productionBoard');if(!root){root=div('productionBoard');root.id='productionBoard';body.prepend(root);}if(root.contains(document.activeElement)&&['TEXTAREA','INPUT','SELECT'].includes(document.activeElement.tagName))return;
+ if(productionReview&&root.querySelector('#approvedFinalLook'))return;
+ root.replaceChildren();const board=productionView.data?.board||state.productionBoard;
+ for(const child of [...body.children])if(child!==root)child.hidden=!productionManual;const footer=$('.storyboardFooter');if(footer)footer.hidden=!productionManual;
+ const previousContinue=$('#productionContinue');if(previousContinue)previousContinue.remove();$('#storyboardGenerate').hidden=false;
+ const top=div('productionBoardHead'),intro=div('productionBoardIntro');intro.innerHTML=productionManual?'<h2>Make the video</h2>':'<h2>Plan your film</h2>';top.appendChild(intro);
+ const controls=div('productionBoardActions');
+ controls.appendChild(magiaChatAction(productionManual?'Back to planning':'Storyboard settings (manual)',()=>{
+  if(productionReview)leaveApprovedSceneForm();
+  else productionManual=!productionManual;
+  renderStoryboard();renderProductionBoard();
+ },'btn ghost'));
+  if(!productionManual){
+  const magia=magiaChatAction('Open Magia',()=>openTimelineMagia('storyboard'),'btn magiaButton');
+  magia.prepend($('#timelineMagiaBtn svg').cloneNode(true));controls.appendChild(magia);
+}
+ top.appendChild(controls);root.appendChild(top);
+ if(!board){const empty=div('productionBoardEmpty');empty.innerHTML='<h3>What would you like to make?</h3><p>Start with an idea. Magia can plan scenes, captions, recurring characters and music.</p>';empty.appendChild(magiaChatAction('Describe your video',()=>openTimelineMagia('storyboard'),'btn primary'));root.appendChild(empty);return;}
+ if(productionManual){
+  $('.storyboardStyleSection').hidden=!!productionReview;
+  $('#storyboardAdd').hidden=!!productionReview;
+  $('#storyboardMagia').hidden=!!productionReview;
+  if(productionReview){
+   const extras=div('productionReviewOptions');
+   extras.innerHTML='<label>Final video look <select class="txt" id="approvedFinalLook"><option value="original">Finished scene style</option><option value="sketch">Animated storyboard sketch</option></select></label><label><input type="checkbox" id="approvedMuteAudio"> Mute scene audio on the timeline</label><label><input type="checkbox" id="approvedSoundtrack"> Generate soundtrack</label>';
+   root.appendChild(extras);
+   $('#approvedFinalLook').value='original';
+   $('#approvedSoundtrack').checked=productionReview.includeMusic;
+   $('#approvedSoundtrack').disabled=!!productionReview.existingMusic;
+  }
+  return;
+ }
+ const look=div('productionStage'),lookTitle=document.createElement('h3');lookTitle.textContent='Final video look';look.appendChild(lookTitle);const style=document.createElement('select');style.className='txt';style.setAttribute('aria-label','Final video style');if(!board.video_style){const placeholder=document.createElement('option');placeholder.value='';placeholder.disabled=true;placeholder.textContent='Choose the final video look…';style.appendChild(placeholder);}for(const [value,text] of [['original','Finished scene style'],['sketch','Animated storyboard sketch'],['realistic','Photorealistic video']]){const option=document.createElement('option');option.value=value;option.textContent=text;style.appendChild(option);}style.value=board.video_style||'';style.disabled=(productionView.data?.requests||[]).some(productionBusy);style.addEventListener('change',()=>productionEdit({action:'configure',video_style:style.value}));look.appendChild(style);const note=document.createElement('p');note.textContent='Choose the look for the next video generation. Each scene’s preview can be realistic or a planning sketch. Existing takes keep their generated look.';root.appendChild(look);
+ const cast=div('productionStage productionCast'),castTitle=document.createElement('h3');castTitle.textContent='Cast';cast.appendChild(castTitle);const castNote=document.createElement('p');castNote.textContent='Approve one reference per character and reuse it in assigned scenes. References guide identity; review every result.';
+ const castGrid=div('productionCastGrid');for(const character of board.cast||[]){const card=div('productionCharacter'),title=document.createElement('strong');title.textContent=characterDisplayName(character.name);
+ const heading=div('productionSceneHead');heading.appendChild(title);
+ const remove=toolButton('×',()=>removeStoryboardCharacter(character,board));
+ remove.className='storyboardSceneRemove';remove.setAttribute('aria-label','Remove '+characterDisplayName(character.name));
+ heading.appendChild(remove);card.appendChild(heading);const frame=div('productionPreviewEmpty');if(character.preview_url){const image=document.createElement('img');image.src=mediaPathUrl(character.preview_url);image.alt=character.name+' reference';const thumb=productionThumbnail(image,character.name+' reference');frame.appendChild(thumb);}const request=productionRequestFor(character.id,'characters'),job=request?.jobs?.find(j=>j.id===character.preview_scene_id);if(request)productionProgress(frame,job?.status||'queued');if(!character.character_id)frame.appendChild(productionGenerateButton('Generate character reference',{action:'characters',character_id:character.id},request,job?.id));else{const approved=document.createElement('span');approved.textContent='Reference approved';frame.appendChild(approved);}card.appendChild(frame);const copy=document.createElement('textarea');copy.className='txt';copy.value=character.description;copy.setAttribute('aria-label',character.name+' description');copy.addEventListener('change',()=>productionEdit({action:'revise-character',character_id:character.id,name:character.name,description:copy.value}));card.appendChild(copy);const scenes=document.createElement('p');scenes.textContent='Scenes '+board.scenes.map((s,i)=>character.shot_ids.includes(s.id)?i+1:null).filter(Boolean).join(', ');card.appendChild(scenes);const assignments=document.createElement('details'),assignmentTitle=document.createElement('summary');assignmentTitle.textContent='Choose scenes';assignments.appendChild(assignmentTitle);for(const [i,shot] of board.scenes.entries()){const label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.value=shot.id;check.checked=character.shot_ids.includes(shot.id);label.append(check,document.createTextNode('Scene '+(i+1)));assignments.appendChild(label);}assignments.appendChild(magiaChatAction('Apply scene assignments',()=>showProductionProposal({action:'assign-character',character_id:character.id,shot_ids:[...assignments.querySelectorAll('input:checked')].map(i=>i.value),rewrite_scenes:true}),'btn ghost'));card.appendChild(assignments);if(character.preview_status==='ready'&&!character.character_id)card.appendChild(magiaChatAction('Approve character reference',()=>productionEdit({action:'approve-character',character_id:character.id}),'btn primary'));castGrid.appendChild(card);}root.appendChild(cast);
+ const sceneStage=div('productionStage'),sceneTitle=document.createElement('h3');sceneTitle.textContent='Scenes';sceneStage.appendChild(sceneTitle);const previewRequest=[...(productionView.data?.requests||[])].reverse().find(r=>r.action==='previews'&&productionBusy(r));const actions=div('productionBoardActions');if(previewRequest)actions.appendChild(productionGenerateButton('Generate missing previews',{action:'previews'},previewRequest));sceneStage.appendChild(actions);
+ const grid=div('productionSceneGrid');for(const [index,shot] of board.scenes.entries()){
+  const card=div('productionScene'),head=div('productionSceneHead'),label=document.createElement('strong'),status=document.createElement('span');label.textContent=shot.name||('Scene '+(index+1));status.className='productionStatus';status.textContent=shot.approved?'Approved':shot.preview_status==='ready'?(shot.preview_current?'Ready to review':'Preview outdated'):shot.preview_status==='running'?'Generating':shot.preview_status==='queued'?'Waiting in queue':'Needs review';head.append(label,status);
+  const remove=toolButton('×',()=>productionEdit({action:'delete-scene',shot_ids:[shot.id]}));
+  remove.className='storyboardSceneRemove';remove.setAttribute('aria-label','Delete '+shot.name);
+  remove.disabled=!!productionRequestFor(shot.id,'video')||!!productionRequestFor(shot.id,'image');
+  head.appendChild(remove);card.appendChild(head);
+  const frame=div('productionVisual');frame.style.aspectRatio=(board.canvas?.width||state.canvas.width)+' / '+(board.canvas?.height||state.canvas.height);const videoRequest=productionRequestFor(shot.id,'video'),previewRequest=productionRequestFor(shot.id,'image'),request=videoRequest||previewRequest,sceneId=videoRequest?shot.video_scene_id:shot.preview_scene_id,job=request?.jobs?.find(j=>j.id===sceneId);
+  if(shot.preview_url){const image=document.createElement('img');image.src=mediaPathUrl(shot.preview_url);image.alt=shot.name+' '+shot.preview_style+' preview';frame.appendChild(productionThumbnail(image,shot.name+' preview'));}
+  const failed=shot.video_status==='error'||shot.preview_status==='error';if(request||!shot.preview_url||failed){const overlay=div('productionFrameActions');if(request){const live=state.scenes.find(s=>s.id===job?.id),p=live?.progress;const look=videoRequest?' · '+productionLook(request.shots.find(s=>s.id===shot.id)?.video_style||board.video_style):'',kind=videoRequest?'video':'image preview';productionProgress(overlay,job?.status||'queued',job?.status==='running'?'Generating '+kind+look+' · '+productionPhase(p):'Waiting for '+kind+look);}if(failed&&!request){productionProgress(overlay,'error','Generation failed');overlay.appendChild(magiaChatAction(shot.video_status==='error'?'Retry video':'Retry image preview',()=>editorTool('production-retry',{scene_id:shot.video_status==='error'?shot.video_scene_id:shot.preview_scene_id}).then(()=>refresh(true)),'btn primary'));}else overlay.appendChild(productionGenerateButton('Generate image preview',{action:'previews',shot_ids:[shot.id]},request,job?.id));frame.appendChild(overlay);}else{const tools=div('productionFrameTools');if(shot.video_url)tools.appendChild(magiaChatAction('Play video',()=>openProductionVideo(shot.video_url,shot.name+' generated video'),'btn ghost'));tools.appendChild(magiaChatAction('Regenerate image',()=>showProductionProposal({action:'previews',shot_ids:[shot.id]}),'btn ghost'));card.appendChild(tools);}
+  if(shot.caption&&shot.preview_url){const slug=state.slug;editorTool('production-caption-preview',{shot_id:shot.id}).then(result=>{if(state.slug!==slug||!frame.isConnected)return;const overlay=document.createElement('img');overlay.className='productionCaptionOverlay';overlay.alt=shot.caption;overlay.src=mediaPathUrl(result.url);frame.appendChild(overlay);}).catch(()=>{});}card.insertBefore(frame,card.querySelector('.productionFrameTools'));
+  const prompt=document.createElement('textarea');prompt.className='txt';prompt.rows=4;prompt.value=shot.prompt;prompt.setAttribute('aria-label','Scene '+(index+1)+' prompt');prompt.addEventListener('change',()=>productionEdit({action:'revise',shot_ids:[shot.id],fields:{prompt:prompt.value}}));card.appendChild(prompt);
+  const timing=div('productionSceneOptions'),duration=document.createElement('input');duration.type='number';duration.className='txt';duration.min=1;duration.max=15;duration.step=.1;duration.value=shot.seconds;duration.setAttribute('aria-label','Scene '+(index+1)+' duration in seconds');duration.addEventListener('change',()=>productionEdit({action:'revise',shot_ids:[shot.id],fields:{seconds:+duration.value}}));const durationLabel=document.createElement('label');durationLabel.textContent='Duration (seconds)';durationLabel.appendChild(duration);timing.appendChild(durationLabel);const treatment=document.createElement('select');treatment.className='txt';treatment.setAttribute('aria-label','Scene '+(index+1)+' preview style');for(const [v,text] of [['original','Scene look (colour)'],['sketch','Planning sketch'],['realistic','Photorealistic preview']]){const o=document.createElement('option');o.value=v;o.textContent=text;treatment.appendChild(o);}treatment.value=shot.preview_style;treatment.addEventListener('change',()=>productionEdit({action:'revise',shot_ids:[shot.id],fields:{preview_style:treatment.value}}));const treatmentLabel=document.createElement('label');treatmentLabel.textContent='Preview look';treatmentLabel.appendChild(treatment);timing.appendChild(treatmentLabel);card.appendChild(timing);
+  const caption=document.createElement('input');caption.className='txt';caption.value=shot.caption||'';caption.placeholder='Optional on-screen caption';caption.setAttribute('aria-label','Scene '+(index+1)+' caption');caption.addEventListener('change',()=>productionEdit({action:'revise',shot_ids:[shot.id],fields:{caption:caption.value}}));card.appendChild(caption);
+  const references=document.createElement('details'),referenceTitle=document.createElement('summary');
+  referenceTitle.textContent='Media references ('+(shot.reference_media_ids||[]).length+')';
+  references.appendChild(referenceTitle);
+  const selectedRefs=new Set(shot.reference_media_ids||[]);
+  const picker=div('productionReferenceGrid');
+  for(const item of state.media.filter(item=>['image','video','audio'].includes(item.kind)&&(!item.status||item.status==='ready'))){
+   const button=document.createElement('button');button.type='button';button.className='productionReferenceCard';
+   button.setAttribute('aria-label',item.name);button.setAttribute('aria-pressed',String(selectedRefs.has(item.id)));
+   if(item.kind==='audio'){const icon=document.createElement('span');icon.textContent='♫';button.appendChild(icon);}
+   else {const image=document.createElement('img');image.src=mediaPathUrl(item.thumb||item.src);image.alt='';button.appendChild(image);}
+   const name=document.createElement('span');name.textContent=item.name;button.appendChild(name);
+   button.addEventListener('click',()=>{if(selectedRefs.has(item.id))selectedRefs.delete(item.id);else selectedRefs.add(item.id);button.setAttribute('aria-pressed',String(selectedRefs.has(item.id)));});
+   picker.appendChild(button);
+  }
+  references.append(picker,toolButton('Apply references',()=>productionEdit({action:'revise',shot_ids:[shot.id],fields:{reference_media_ids:[...selectedRefs]}})));
+  card.appendChild(references);
+  if(shot.character_ids?.length){const line=document.createElement('p');line.className='productionCastLabel';line.textContent='Cast: '+shot.character_ids.map(id=>state.characters.find(c=>c.id===id)?.name||'Character').join(', ');card.appendChild(line);}
+  const approval=document.createElement('label');approval.className='productionApproval';
+  if(shot.preview_status==='ready'&&!shot.preview_current){const notice=document.createElement('p');notice.className='productionPreviewNotice';notice.textContent='This image predates your scene changes. Regenerate the image to review them visually, or approve the current scene text below.';card.appendChild(notice);}
+  const approvalText=document.createElement('span');approvalText.textContent=shot.preview_current?'Approve scene':'Approve scene text';
+  const approve=document.createElement('input');approve.type='checkbox';approve.checked=!!shot.approved;
+  approve.setAttribute('role','switch');approve.setAttribute('aria-label','Approve '+shot.name);
+  approve.disabled=!!request;
+  approve.addEventListener('change',async()=>{
+   const checked=approve.checked;
+   approve.disabled=true;
+   try{
+    await productionEdit({action:checked?'approve':'unapprove',shot_ids:[shot.id],text_only:!shot.preview_current});
+   }catch(error){approve.checked=!checked;toast(error.message,'err');}
+   finally{approve.disabled=!!request;}
+  });
+  approval.append(approvalText,approve);card.appendChild(approval);
+  if(shot.preview_error||shot.video_error){const error=document.createElement('p');error.className='productionError';error.textContent=shot.video_error||shot.preview_error;card.appendChild(error);}grid.appendChild(card);
+ }
+ const addTile=toolButton('+ Add scene',()=>startStoryboardScene(board));
+ addTile.className='productionScene productionAddScene';
+ grid.appendChild(addTile);
+ sceneStage.appendChild(grid);
+ const addCharacter=toolButton('+ Add character',()=>startStoryboardCharacter(board));
+ addCharacter.className='productionScene productionAddScene';castGrid.appendChild(addCharacter);
+ castGrid.classList.add('productionSceneGrid');cast.appendChild(castGrid);
+ const settings=div('productionPlanningSettings');settings.appendChild(look);
+ root.insertBefore(settings,cast);root.appendChild(sceneStage);
+ const produce=div('productionStage productionFinish'),title=document.createElement('h3');title.textContent='2. Make the video';const guidance=document.createElement('p'),approved=board.scenes.filter(s=>s.approved===true);guidance.textContent=approved.length+' of '+board.scenes.length+' scenes approved · Final video: '+(board.video_style?(board.video_style==='realistic'?'photorealistic':board.video_style==='sketch'?'animated sketch':'scene’s visual style'):'scene’s visual style');produce.appendChild(guidance);const include=document.createElement('button');include.type='button';include.className='btn ghost';include.setAttribute('aria-pressed',String(!!board.music_brief));include.textContent=board.existing_music_clip_id?'Keep existing music':board.music_brief?'Soundtrack included':'Add soundtrack';let includeMusic=!!board.music_brief&&!board.existing_music_clip_id;include.disabled=!!board.existing_music_clip_id;include.addEventListener('click',()=>{includeMusic=!includeMusic;include.textContent=includeMusic?'Soundtrack included':'Add soundtrack';include.setAttribute('aria-pressed',String(includeMusic));});
+ const productionRequest=[...(productionView.data?.requests||[])].reverse().find(r=>r.action==='produce'&&productionBusy(r));include.disabled=include.disabled||!!productionRequest;const make=productionGenerateButton('Produce approved scenes',{action:'produce',shot_ids:approved.map(s=>s.id),include_music:includeMusic},productionRequest);// Soundtrack choice is captured by the production action below.
+ if(!productionRequest&&!productionReview){
+  const footer=$('.storyboardFooter');footer.hidden=false;
+  const action=div('productionContinue');action.id='productionContinue';
+  const replacement=magiaChatAction('Continue to storyboard settings',()=>{
+   if(!approved.length){toast('Approve at least one scene to continue. Use “Approve scene” or “Approve scene text” under a scene.','err');return;}
+   reviewApprovedSelection(board,approved,includeMusic);
+  },'btn primary');
+  action.appendChild(replacement);footer.appendChild(action);$('#storyboardGenerate').hidden=true;
+ }else if(productionRequest){productionProgress(produce,productionRequest.status,productionRequest.jobs.filter(j=>['queued','running'].includes(j.status)).every(j=>j.kind==='music')?'Generating soundtrack…':'Making approved scenes…');produce.appendChild(make);}
+ const latest=[...(productionView.data?.requests||[])].reverse().find(r=>r.action==='produce'),musicError=latest?.jobs.find(j=>j.kind==='music'&&j.status==='error');if(musicError){const error=document.createElement('p');error.className='productionError';error.textContent='Soundtrack failed: '+musicError.error;produce.appendChild(error);produce.appendChild(magiaChatAction('Retry soundtrack',()=>editorTool('production-retry',{scene_id:musicError.id}).then(()=>refresh(true)),'btn ghost'));}const completed=[...(productionView.data?.requests||[])].reverse().find(r=>r.action==='produce'&&r.status==='awaiting review');if(completed)produce.appendChild(magiaChatAction('Review sequence placement',()=>useProductionRequest(completed.id),'btn primary')); if(productionRequest){look.hidden=cast.hidden=true;}
+ root.appendChild(produce);
+}
+
+function renderProductionPending(rows){
+ const requests=productionView.data?.requests?.filter(r=>['queued','running','approved','awaiting review'].includes(r.status))||[];if(!requests.length)return;const row=div('tlrow productionPendingRow'),head=div('tlhead');head.textContent='Generation';row.appendChild(head);const lane=div('tlane');let cursor=state.tracks.flatMap(t=>t.clips).reduce((max,c)=>Math.max(max,c.start+clipDuration(c)),0);
+ for(const request of requests){for(const shot of request.shots||[]){const item=div('productionPending');item.style.left=(cursor*pxPerSec)+'px';item.style.width=Math.max(80,(shot.seconds||3)*pxPerSec)+'px';item.textContent=shot.name+' · '+request.status;lane.appendChild(item);cursor+=shot.seconds||3;}}row.appendChild(lane);rows.appendChild(row);
+}
+
+function renderProductionChatJobs(host){
+ if(magiaWorkspace==='storyboard'){renderCastReview(host);if(storyboardCharacterForm?.project===state.slug&&storyboardCharacterForm.boardId===productionView.data?.board?.id)host.appendChild(storyboardCharacterForm.node);return;}
+ const requests=productionView.data?.requests?.filter(r=>(magiaWorkspace==='storyboard'?['produce'].includes(r.action):['extend','regenerate'].includes(r.action))&&r.status!=='used'&&r.status!=='cancelled').slice(-3)||[];
+ for(const request of requests){const card=div('magiaChatProposal'),title=document.createElement('strong');title.textContent=({previews:'Image previews',produce:'Storyboard production',extend:'Scene continuation',regenerate:'New scene take'}[request.action]||'Generation')+' · '+request.status;card.appendChild(title);const summary=document.createElement('p');summary.className='productionChatSummary';summary.textContent=(request.jobs||[]).filter(j=>j.status==='ready').length+' of '+(request.jobs||[]).length+' ready. Progress is shown on the storyboard scenes.';card.appendChild(summary);if(request.status==='awaiting review'&&request.action!=='previews')card.appendChild(magiaChatAction(request.action==='extend'?'Review continuation & ripple':'Review generated take',()=>useProductionRequest(request.id),'btn primary'));if(['running','queued','approved'].includes(request.status))card.appendChild(magiaChatAction('Cancel generation',()=>editorTool('production-cancel',{request_id:request.id}).then(()=>refresh(true)),'btn ghost'));host.appendChild(card);}
+}
+
+function productionThumbnail(image,title){const button=document.createElement('button');button.type='button';button.className='productionThumb';button.setAttribute('aria-label','Enlarge '+title);button.appendChild(image);button.addEventListener('click',()=>openProductionImage(image.src,title));return button;}
+function openProductionImage(src,title){let dialog=$('#productionImageDialog');if(!dialog){dialog=document.createElement('dialog');dialog.id='productionImageDialog';dialog.className='productionImageDialog';dialog.setAttribute('aria-label','Storyboard image preview');const close=document.createElement('button');close.type='button';close.className='sheetClose';close.setAttribute('aria-label','Close image preview');close.textContent='×';close.addEventListener('click',()=>dialog.close());const image=document.createElement('img');dialog.append(close,image);dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();}});document.body.appendChild(dialog);}const image=dialog.querySelector('img');image.src=mediaPathUrl(src);image.alt=title;if(!dialog.open)dialog.showModal();}
+
+function openProductionVideo(src,title){const dialog=document.createElement('dialog');dialog.className='productionImageDialog';dialog.setAttribute('aria-label',title);const close=toolButton('×',()=>dialog.close());close.className='sheetClose';close.setAttribute('aria-label','Close video take');const video=document.createElement('video');video.src=mediaPathUrl(src);video.controls=true;video.style.cssText='max-width:85vw;max-height:80vh';dialog.append(close,video);dialog.addEventListener('close',()=>{video.pause();dialog.remove();});document.body.appendChild(dialog);dialog.showModal();}
+function reviewApprovedSelection(board,approved,includeMusic){
+ castReview={project:state.slug,boardId:board.id,ids:approved.map(shot=>shot.id),includeMusic,selected:new Set(approved.map(shot=>shot.id)),sceneContent:new Map(approved.map(shot=>[shot.id,castReviewSceneContent(shot)]))};
+ openTimelineMagia('storyboard');
+ magiaChatAdd(magiaChatSession(),'assistant','Choose which approved scenes to make. If characters recur, I can draft a Cast and generate references for you to review first.');
+ renderMagiaChat();
+}
+
+function castReviewSceneContent(shot){
+ return JSON.stringify([shot.prompt,shot.seconds,shot.caption,shot.preview_style,shot.video_style,shot.reference_media_ids,shot.caption_style]);
+}
+function renderCastReview(host){
+ const review=castReview,board=productionView.data?.board;
+ if(!review||review.project!==state.slug||review.boardId!==board?.id)return;
+ const card=div('magiaChatProposal castReviewSummary');
+ const title=document.createElement('h3');title.textContent='Prepare scenes for production';card.appendChild(title);
+ const intro=document.createElement('p');intro.className='castReviewIntro';intro.textContent='Choose scenes, then prepare their character references before reviewing production settings.';card.appendChild(intro);
+ const sceneSection=div('castReviewSection'),sceneTitle=document.createElement('strong');sceneTitle.textContent='Selected scenes';sceneSection.appendChild(sceneTitle);
+ for(const shot of board.scenes.filter(shot=>review.ids.includes(shot.id))){
+  const label=document.createElement('label'),check=document.createElement('input');
+  check.type='checkbox';check.checked=review.selected.has(shot.id);
+  check.onchange=()=>{if(check.checked)review.selected.add(shot.id);else review.selected.delete(shot.id);renderMagiaChat();};
+  label.append(check,' '+shot.name);sceneSection.appendChild(label);
+ }
+ card.appendChild(sceneSection);
+ const characters=(board.cast||[]).filter(person=>person.shot_ids.some(id=>review.selected.has(id)));
+ const missing=characters.filter(person=>!person.character_id);
+ const transition=async action=>{await productionEdit(action);renderMagiaChat();};
+ const refs=div('castReviewSection'),refsTitle=document.createElement('strong');refsTitle.textContent='Character references';refs.appendChild(refsTitle);
+ const readiness=document.createElement('p');readiness.className='castReviewReadiness';readiness.textContent=missing.length?missing.length+' reference'+(missing.length===1?' needs':'s need')+' attention: '+missing.map(p=>p.name).join(', ')+'. Generate missing images, then approve each reference.':characters.length?'All character references are approved.':'No recurring characters assigned to these scenes.';refs.appendChild(readiness);
+ if(!characters.length)refs.appendChild(toolButton('Suggest recurring characters',()=>transition({action:'suggest-characters'})));
+ for(const person of characters){
+  const item=div('castReviewCharacter'),copy=div('castReviewCharacterCopy'),name=document.createElement('strong');name.textContent=person.name;copy.appendChild(name);
+  const status=document.createElement('span');status.className='castReviewStatus'+(person.character_id?' ready':'');status.textContent=person.character_id?'Approved':person.preview_status==='ready'?'Needs approval':['queued','running'].includes(person.preview_status)?'Generating reference…':person.preview_status==='error'?'Generation failed':'Reference image missing';copy.appendChild(status);
+  const description=document.createElement('p');description.textContent=person.description;copy.appendChild(description);item.appendChild(copy);
+  if(person.preview_url){const image=document.createElement('img');image.src=mediaPathUrl(person.preview_url);image.alt=person.name+' reference';item.appendChild(productionThumbnail(image,person.name+' reference'));}
+  if(!person.character_id){
+   if(person.preview_status==='ready'){const approve=toolButton('Approve '+person.name+' reference',()=>transition({action:'approve-character',character_id:person.id}));approve.className='btn primary';item.appendChild(approve);}
+   else if(!['queued','running'].includes(person.preview_status))item.appendChild(toolButton('Generate '+person.name+' reference',()=>transition({action:'characters',character_id:person.id})));
+  }
+  refs.appendChild(item);
+ }
+ card.appendChild(refs);
+ const footer=div('castReviewFooter'),next=document.createElement('p');next.textContent=missing.length?'Next: finish the character references above to continue.':'Next: review video style, soundtrack and production settings. Nothing is generated when you continue.';footer.appendChild(next);
+ const continueButton=toolButton('Confirm selected scenes and continue',async()=>{
+  try{
+  const ids=[...review.selected];
+  if(!ids.length)throw new Error('Choose at least one scene');
+  const current=(await editorTool('production-state')).board;
+  if(current?.id!==review.boardId)throw new Error('The storyboard changed. Select the scenes again.');
+  const chosen=current.scenes.filter(shot=>ids.includes(shot.id));
+  const needsApproval=chosen.filter(shot=>!shot.approved);
+  if(needsApproval.length){
+   if(!characters.some(person=>person.character_id)||needsApproval.some(shot=>review.sceneContent.get(shot.id)!==castReviewSceneContent(shot)))throw new Error('Review the changed scenes in planning before continuing.');
+   await editorTool('production-edit',{action:'approve',shot_ids:needsApproval.map(shot=>shot.id)});
+  }
+  const updated=(await editorTool('production-state')).board;
+  castReview=null;closeTimelineMagia();
+  openApprovedSceneForm(updated,updated.scenes.filter(shot=>ids.includes(shot.id)&&shot.approved),review.includeMusic);
+  }catch(error){toast(error.message,'err');}
+ });
+ continueButton.className='btn primary';continueButton.disabled=missing.length>0;footer.appendChild(continueButton);card.appendChild(footer);
+ host.appendChild(card);
+}
+
+function openApprovedSceneForm(board,approved,includeMusic){
+ const previous=ensureStoryboardDraft();
+ productionReview={previous,includeMusic,existingMusic:board.existing_music_clip_id};
+ clearTimeout(storyboardSaveTimer);
+ storyboardDraft={...structuredClone(previous),output:{...previous.output,aspect:canvasAspect(board.canvas)},scenes:approved.map(shot=>({
+  ...structuredClone(shot),continue_previous:false,params:{frames:Math.round(shot.seconds*24)}
+ }))};
+ productionManual=true;
+ renderStoryboard();renderProductionBoard();
+ $('.storyboardBody').scrollTop=0;
+}
+function leaveApprovedSceneForm(){
+ storyboardDraft=productionReview.previous;
+ productionReview=null;
+ productionManual=false;
+}
+async function generateApprovedSceneForm(){
+ if(storyboardSubmitting)return;
+ captureStoryboardFields();
+ storyboardSubmitting=true;
+ const button=$('#storyboardGenerate');button.disabled=true;
+ try{
+  const draft=storyboardDraft;
+  const result=await editorTool('production-propose',{
+   action:'produce',shot_ids:draft.scenes.map(scene=>scene.id),
+   video_style:$('#approvedFinalLook').value,include_music:$('#approvedSoundtrack').checked,
+   mute_scene_audio:$('#approvedMuteAudio').checked,output:draft.output,
+   render_scenes:draft.scenes.map(scene=>({id:scene.id,prompt:scene.prompt,frames:scene.params.frames,
+    character_ids:scene.character_ids||[],character_reference_ids:scene.character_reference_ids||{},
+    reference_media_ids:scene.reference_media_ids||[]}))
+  });
+  await editorTool('chat-apply',{id:result.proposal.id});
+  closeStoryboard();await refresh(true);toast('Approved videos queued','ok');
+ }catch(error){toast(error.message,'err');}
+ finally{storyboardSubmitting=false;button.disabled=false;}
+}
+
+function startStoryboardScene(board){
+ openTimelineMagia('storyboard');
+ const session=magiaChatSession();
+ magiaChatAdd(session,'assistant','What happens in the next scene? Describe the action and setting, or continue the story from the previous scene.');
+ const host=$('#magiaChatBody'),form=div('magiaChatProposal'),text=document.createElement('textarea');
+ text.className='txt';text.placeholder='Describe your new scene…';text.setAttribute('aria-label','New scene description');
+ const continueLabel=document.createElement('label'),continuation=document.createElement('input');
+ continuation.type='checkbox';continueLabel.append(continuation,' Continue the previous scene');
+ const previous=board.scenes.at(-1);
+ if(previous){const suggestion=toolButton('Continue after '+previous.name,()=>{continuation.checked=true;text.value='Continue the story after this moment: '+previous.prompt;text.focus();});form.appendChild(suggestion);}
+ form.append(text,continueLabel,toolButton('Add text scene',async button=>{
+  if(!text.value.trim()){text.focus();throw new Error('Describe what happens in the scene first.');}
+  button.disabled=true;
+  try{await productionEdit({action:'add-scene',prompt:text.value.trim(),continue_previous:continuation.checked});form.remove();magiaChatAdd(session,'assistant','Scene added for review. You can revise its text or generate an image preview.');}
+  catch(error){button.disabled=false;throw error;}
+ }));
+ host.appendChild(form);text.focus();
+}
+
+function startStoryboardCharacter(board){
+ storyboardCharacterForm=null;openTimelineMagia('storyboard');
+ const draft={board,step:1,name:'',description:'',direction:'',selected:null,reuseCharacterId:null};
+ renderCharacterWizard(draft);
+}
+function reviewCharacterScenes(board,name,description,reuseCharacterId=null){
+ if(!name.trim())throw new Error('Enter the character name first.');
+ storyboardCharacterForm=null;openTimelineMagia('storyboard');
+ renderCharacterWizard({board,step:2,name,description,direction:'',selected:null,reuseCharacterId});
+}
+function renderCharacterWizard(draft){
+ const {board}=draft,session=magiaChatSession();
+ const previous=storyboardCharacterForm?.node;storyboardCharacterForm=null;previous?.remove();
+ const form=div('magiaChatProposal storyboardCharacterForm'),heading=document.createElement('strong');
+ heading.textContent=draft.step===1?'Step 1 of 2 · Character details':'Step 2 of 2 · Scenes';form.appendChild(heading);
+ if(draft.step===1){
+  form.appendChild(toolButton('Suggest characters from scenes',async button=>{
+   button.disabled=true;const current=storyboardCharacterForm;storyboardCharacterForm=null;
+   try{const result=await editorTool('production-propose',{action:'suggest-characters'});session.pending=result.proposal;magiaChatAdd(session,'assistant','Review the suggested new characters before adding them.',{proposal:result.proposal});form.remove();}
+   catch(error){storyboardCharacterForm=current;toast(error.message,'err');renderMagiaChat();}
+   finally{button.disabled=false;}
+  }));
+  const available=(state.characters||[]).filter(character=>!(board.cast||[]).some(person=>person.character_id===character.id||person.name.trim().toLowerCase()===character.name.trim().toLowerCase()));
+  if(available.length){const label=document.createElement('p');label.textContent='Other saved characters';form.appendChild(label);for(const character of available)form.appendChild(toolButton(characterDisplayName(character.name),()=>{draft.name=character.name;draft.description=character.description||'';draft.reuseCharacterId=character.id;draft.step=2;renderCharacterWizard(draft);}));}
+  const name=document.createElement('input'),description=document.createElement('textarea');name.className=description.className='txt';
+  name.placeholder='Character name';name.setAttribute('aria-label','Character name');name.value=draft.name;
+  description.placeholder='Appearance, hair, clothes and distinctive features';description.setAttribute('aria-label','Character description');description.value=draft.description;
+  name.oninput=()=>{draft.name=name.value;draft.reuseCharacterId=null;};description.oninput=()=>{draft.description=description.value;draft.reuseCharacterId=null;};
+  form.append(name,description,toolButton('Choose character scenes',()=>{if(!draft.name.trim()){name.focus();throw new Error('Enter the character name first.');}draft.step=2;renderCharacterWizard(draft);}));
+ }else{
+  const identity=document.createElement('p');identity.textContent=draft.name+' · '+draft.description;form.appendChild(identity);
+  if(!draft.selected)draft.selected=new Set(board.scenes.filter(scene=>scene.prompt.toLowerCase().includes(draft.name.trim().toLowerCase())).map(scene=>scene.id));
+  for(const scene of board.scenes){const row=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.checked=draft.selected.has(scene.id);check.onchange=()=>{if(check.checked)draft.selected.add(scene.id);else draft.selected.delete(scene.id);};row.append(check,' '+scene.name);form.appendChild(row);}
+  const direction=document.createElement('textarea');direction.className='txt';direction.placeholder='How should this character fit the story?';direction.setAttribute('aria-label','Character story direction');direction.value=draft.direction;direction.oninput=()=>draft.direction=direction.value;
+  const actions=div('productionBoardActions');actions.append(toolButton('Back to character details',()=>{draft.step=1;renderCharacterWizard(draft);}),toolButton('Review character assignment',async button=>{
+   if(!draft.selected.size)throw new Error('Choose at least one scene.');
+   button.disabled=true;session.characterContext={name:draft.name.trim(),description:draft.description.trim()};saveMagiaChat(session);storyboardCharacterForm=null;
+   const ok=await showProductionProposal({action:'add-character',reuse_character_id:draft.reuseCharacterId,name:draft.name.trim(),description:draft.description.trim(),direction:draft.direction.trim(),shot_ids:[...draft.selected]});
+   if(ok)form.remove();else renderCharacterWizard(draft);
+  }));form.append(direction,actions);
+ }
+ storyboardCharacterForm={project:state.slug,boardId:board.id,node:form,draft};$('#magiaChatBody').appendChild(form);form.scrollIntoView({block:'nearest'});
+}
+
+function characterDisplayName(name){
+ return name===name.toUpperCase()?name.toLowerCase().replace(/(^|[ -])\p{L}/gu,letter=>letter.toUpperCase()):name;
+}
+async function removeStoryboardCharacter(character,board){
+ const affected=board.scenes.filter(shot=>character.shot_ids.includes(shot.id)||shot.prompt.toLowerCase().includes(character.name.toLowerCase()));
+ await productionEdit({action:'remove-character',character_id:character.id});
+ const session=magiaChatSession();
+ if(session.characterContext?.name.toLowerCase()===character.name.toLowerCase()){
+  session.characterContext=null;saveMagiaChat(session);
+ }
+ if(!affected.length)return;
+ openTimelineMagia('storyboard');
+ magiaChatAdd(magiaChatSession(),'assistant',characterDisplayName(character.name)+' was removed from the storyboard Cast. Would you like to revise the scenes where they appeared?',{
+  suggestions:[{label:'Revise affected scenes',message:'Revise scenes '+affected.map(shot=>board.scenes.indexOf(shot)+1).join(', ')+' to remove '+character.name+' from the story. Preserve the other characters and the story continuity.'}]
+ });
 }

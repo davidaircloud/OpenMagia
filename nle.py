@@ -652,6 +652,7 @@ def export_project(project, root):
     for t in vtracks + atracks:
         for c in t["clips"]:
             total = max(total, c["start"] + _clip_dur(c))
+    total=max(total,max((c['end'] for c in __import__('captions').timeline(project)),default=0))
     if total <= 0:
         raise RuntimeError("nothing to export — add clips to the timeline")
 
@@ -936,11 +937,27 @@ def export_project(project, root):
     if r.returncode != 0 or not out_mp4.exists():
         raise RuntimeError(f"compose failed: {r.stderr.strip()[-700:]}")
     if cues and project.get('subtitle_burn_in'):
+        import editor_service
+        legacy_project=dict(project);legacy_project.pop('captionTracks',None)
+        legacy_text=editor_service.subtitle_text(legacy_project)
+        if legacy_text.strip():
+            legacy_file=Path(pre)/'legacy-captions.srt';legacy_file.write_text(legacy_text)
+        else:legacy_file=None
+    else:legacy_file=None
+    if legacy_file:
         burned = out_mp4.with_name(out_mp4.stem+'-subtitled.mp4')
-        escaped = str(subtitle_file).replace("\\","\\\\").replace(":","\\:").replace("'","'\\\\''")
+        escaped = str(legacy_file).replace("\\","\\\\").replace(":","\\:").replace("'","'\\\\''")
         result = run(['ffmpeg','-y','-v','error','-i',str(out_mp4),'-vf',"subtitles=filename='"+escaped+"'",'-c:v','libx264','-crf','18','-c:a','copy','-movflags','+faststart',str(burned)])
         if result.returncode: raise RuntimeError('Subtitle burn-in failed: '+result.stderr[-500:])
         out_mp4 = burned
+    if project.get('captionTracks'):
+        import captions
+        overlay=captions.export_video(project,root,pre,video_dur)
+        if overlay:
+            captioned=out_mp4.with_name(out_mp4.stem+'-captioned.mp4')
+            result=run(['ffmpeg','-nostdin','-y','-v','error','-i',str(out_mp4),'-i',str(overlay),'-filter_complex','[0:v][1:v]overlay=0:0:format=auto[v]','-map','[v]','-map','0:a?','-map','0:s?','-c:s','copy','-c:a','copy','-c:v','libx264','-crf','18','-pix_fmt','yuv420p','-t',str(video_dur),'-movflags','+faststart',str(captioned)])
+            if result.returncode:raise RuntimeError('Caption composition failed: '+result.stderr[-500:])
+            out_mp4=captioned
     return "/media/" + out_mp4.name
 
 

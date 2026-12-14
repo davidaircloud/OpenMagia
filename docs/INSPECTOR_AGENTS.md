@@ -1,6 +1,6 @@
 # Inspector controls for Magia and MCP
 
-The six Inspector tabs share a typed editing vocabulary in `inspector_tools.py`. Magia receives the same JSON schema, bounds and units advertised by the MCP tools. Specific adjustments merge into existing nested settings instead of replacing a clip’s LUTs, input transform or other unrelated controls.
+The Inspector tabs share a typed editing vocabulary in `inspector_tools.py`. Magia receives the same JSON schema, bounds and units advertised by the MCP tools. Specific adjustments merge into existing nested settings instead of replacing a clip’s LUTs, input transform or other unrelated controls.
 
 | Inspector tab | Agent controls |
 | --- | --- |
@@ -23,7 +23,7 @@ Picture controls apply to picture tracks in a whole-edit request; audio-only lan
 
 ## MCP tools
 
-The server advertises 30 tools. `get_inspector_tools` returns the schema and conventions, and `inspect_clip` supplies current values and the project revision. `propose_inspector_edit` can combine controls; named proposal tools cover timing, transform, color, animation, transitions, effects, speed, audio and subtitles. `apply_inspector_edit` confirms the exact stored candidate, and `reset_inspector_edit` restores the affected settings while protecting later manual edits.
+The server advertises typed editing, caption and production tools. `get_inspector_tools` returns the schema and conventions, and `inspect_clip` supplies current values and the project revision. `propose_inspector_edit` can combine controls; named proposal tools cover timing, transform, color, animation, transitions, effects, speed, audio and subtitles. `apply_inspector_edit` confirms the exact stored candidate, and `reset_inspector_edit` restores the affected settings while protecting later manual edits.
 
 LUT import, accurate preview jobs, word transcription, source word editing, subtitle export, burn-in, screen indexing and job inspection/cancellation are available separately. Magia can queue transcription, indexing and preview jobs after confirmation, with at most four jobs per request. Jobs remain bound to the original project/source. Reset and Undo cancel queued jobs; resetting generated analysis restores prior words/index data unless it was manually edited later.
 
@@ -43,3 +43,5 @@ The primary tab row’s actual height is observed and used for the secondary sti
 - Full repository suite: 355 tests, retaining the same nine pre-existing music integration failures/errors; no new failures.
 
 Restart/reconnect an already-running MCP client connection to discover the expanded tool list. Settings → Magia & agents provides the exact configuration and a real MCP handshake/tool-discovery self-test.
+
+Editable caption lanes, installed-font controls and storyboard production now share this workflow. See [Magia production](MAGIA_PRODUCTION.md) for the new tools and current verification.

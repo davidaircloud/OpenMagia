@@ -33,11 +33,11 @@ FIELDS={
  'delete':BOOL,'subtitle_burn_in':BOOL,
 }
 ADJUSTMENTS=obj(FIELDS)
-PANELS={'clip':['name','start','in','out','speed','muted','detached','volume','subtitles','subtitle_burn_in','delete'],'transform':['zoom','position'],'color':['color'],'animate':['motion','keyframes','transformLayers','audioFade'],'transitions':['transition'],'effects':['blur','mask','audioProcessing']}
+PANELS={'captions':['text','timing','font','bold','italic','position','background','stroke','shadow','glow'],'clip':['name','start','in','out','speed','muted','detached','volume','subtitles','subtitle_burn_in','delete'],'transform':['zoom','position'],'color':['color'],'animate':['motion','keyframes','transformLayers','audioFade'],'transitions':['transition'],'effects':['blur','mask','audioProcessing']}
 NOTES={'color':'Merge individual settings; preserve input transform/LUTs. Cold weather is a cooler grade, not generated snow.', 'animate':'Keyframe at/x/y use 0–1. Position outside animation uses percent. transformLayers stack independently.', 'transitions':'Use append to retain existing edges; replace to replace the stack; clear removes it. fade is a picture fade/dip to black, dissolve blends shots.', 'clip':'in/out use source seconds. start/fades use timeline seconds. Speed anchors are source seconds. Changing speed does not ripple neighbors; collisions require an explicit timing proposal.', 'effects':'Blur/masks preview and export. Voice processing and loudness apply during export.', 'subtitles':'Enable display after transcribe_media completes; edit_subtitle_words updates source word timing. Export SRT/VTT or set_subtitle_burn_in separately.'}
 
 
-def catalog():return {'panels':PANELS,'adjustments_schema':ADJUSTMENTS,'notes':NOTES,'analysis_tasks':TASKS_SCHEMA,'workflow':'inspect_clip → propose_inspector_edit (or a named panel proposal) → user confirmation → apply_inspector_edit. Reset is available in Magia.'}
+def catalog():return {'panels':PANELS,'ui_groups':{'animate':['animate','transitions']},'adjustments_schema':ADJUSTMENTS,'notes':NOTES,'caption_tools':['list_local_fonts','inspect_captions','propose_captions'],'analysis_tasks':TASKS_SCHEMA,'workflow':'inspect_clip → propose_inspector_edit (or a named panel proposal) → user confirmation → apply_inspector_edit. Reset is available in Magia.'}
 
 
 def validate(schema,value,path='adjustments'):
@@ -77,7 +77,7 @@ def inspect(project,clip_id):
     track=next((t for t in project['tracks'] if any(c['id']==clip_id for c in t['clips'])),None)
     if not track:raise ValueError('Unknown clip')
     clip=next(c for c in track['clips'] if c['id']==clip_id);media=next(m for m in project['media'] if m['id']==clip['mediaId'])
-    return {'project':project['slug'],'revision':editor_service.revision(project),'clip':clip,'media':media,'track':{'id':track['id'],'name':track.get('name'),'kind':track['kind']},'timeline_duration':speed_map.duration(clip),'panels':['clip','animate','effects'] if track['kind']=='audio' else list(PANELS),'tools':catalog()}
+    return {'project':project['slug'],'revision':editor_service.revision(project),'clip':clip,'media':media,'track':{'id':track['id'],'name':track.get('name'),'kind':track['kind']},'timeline_duration':speed_map.duration(clip),'panels':['clip','captions','animate','effects'] if track['kind']=='audio' else list(PANELS),'tools':catalog()}
 
 
 def descriptions(fields):

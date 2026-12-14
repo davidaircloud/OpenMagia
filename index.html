@@ -125,7 +125,7 @@
         <div class="composerBar"><button id="modelPickerBtn" class="composerTool">▣ Models · H3</button><button id="promptSkillBtn" class="composerTool">✣ Skills</button><button id="guideBtn" class="composerTool refineAction">✦ Refine</button></div>
       </section>
       <section class="optionalStyle" id="sharedStyleDetails">
-        <button class="composerTool optionalStyleToggle" id="sharedStyleExpand" type="button" aria-expanded="false" aria-controls="sharedStyleBody"><span>Shared style</span><svg class="sharedStyleChevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+        <button class="composerTool optionalStyleToggle" id="sharedStyleExpand" type="button" aria-expanded="false" aria-controls="sharedStyleBody"><span>Film style</span><svg class="sharedStyleChevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
         <div class="projectStyleBody" id="sharedStyleBody" hidden>
           <label class="optionalStyleEnabled"><input id="sharedStyleEnabled" type="checkbox"> Apply to this project</label>
           <textarea class="txt" id="genStyle" placeholder="Optional stable look: medium, palette, lighting, lenses, materials, and details that must stay consistent…"></textarea>
@@ -368,22 +368,22 @@
 <div id="storyboardWorkspace" aria-hidden="true">
   <section class="storyboardShell" role="dialog" aria-modal="true" aria-labelledby="storyboardTitle">
     <header class="storyboardHeader">
-      <div><h1 id="storyboardTitle">Storyboard mode</h1><p>Build several scenes with one visual style and one output configuration.</p></div>
+      <div><h1 id="storyboardTitle">Storyboard mode</h1></div>
       <div class="storyboardHeaderActions"><a href="https://github.com/davidaircloud/OpenMagia/blob/main/docs/CONTINUITY_PROMPTING.md" target="_blank" rel="noreferrer">Continuity prompting guide ↗</a><button id="storyboardClose" class="sheetClose" aria-label="Close storyboard">×</button></div>
     </header>
     <main class="storyboardBody">
-      <section class="storyboardShared storyboardStyleSection">
-        <button id="storyboardStyleExpand" class="composerTool optionalStyleToggle" type="button" aria-expanded="false" aria-controls="storyboardStyleBody"><span>Shared style</span><svg class="sharedStyleChevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
-        <div id="storyboardStyleBody" hidden><label class="optionalStyleEnabled"><input id="storyboardStyleEnabled" type="checkbox"> Apply to every scene</label>
-        <textarea id="storyboardStyle" class="txt" placeholder="Describe the stable world, identity, materials, camera language, lighting, and details that must not change."></textarea></div>
-      </section>
       <section class="storyboardPromptsSection">
-        <div class="storyboardSectionHead"><div><h2>Scenes</h2><p>Shared style applies when enabled. Scenes can continue from the previous scene.</p></div><div class="storyboardSceneHeadActions"><button id="storyboardMagia" class="btn magiaButton"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5L8 21l-5-5L15 4Z"></path><path d="m6 14 5 5"></path><path d="M6 3v4M4 5h4M19 15v4M17 17h4"></path></svg><span>Magia</span></button><button id="storyboardAdd" class="btn ghost">＋ Add scene</button></div></div>
+        <div class="storyboardSectionHead"><div><h2>Scenes</h2></div><div class="storyboardSceneHeadActions"><button id="storyboardMagia" class="btn magiaButton"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5L8 21l-5-5L15 4Z"></path><path d="m6 14 5 5"></path><path d="M6 3v4M4 5h4M19 15v4M17 17h4"></path></svg><span>Magia</span></button><button id="storyboardAdd" class="btn ghost">＋ Add scene</button></div></div>
         <div id="storyboardModelCapability" class="modelCapabilityNotice" role="status" hidden></div>
         <div id="storyboardScenes" class="storyboardScenes"></div>
       </section>
       <section class="storyboardShared storyboardOutputSection">
         <div class="storyboardSectionHead"><div><h2>Format and fidelity</h2></div></div>
+      <div class="storyboardStyleSection">
+        <button id="storyboardStyleExpand" class="composerTool optionalStyleToggle" type="button" aria-expanded="false" aria-controls="storyboardStyleBody"><span>Film style</span><svg class="sharedStyleChevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+        <div id="storyboardStyleBody" hidden><label class="optionalStyleEnabled"><input id="storyboardStyleEnabled" type="checkbox"> Apply to every scene</label>
+        <textarea id="storyboardStyle" class="txt" placeholder="Describe the stable world, identity, materials, camera language, lighting, and details that must not change."></textarea></div>
+      </div>
         <div class="storyboardOutputGrid">
           <label>Aspect ratio<select id="storyboardAspect" class="txt"><option value="1:1">1:1 · Square</option><option value="9:16">9:16 · Portrait</option><option value="16:9">16:9 · Landscape</option></select></label>
           <label>Resolution<select id="storyboardResolution" class="txt"><option value="native">Native 768p</option><option value="preview">Preview</option></select></label>

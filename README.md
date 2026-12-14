@@ -3,7 +3,7 @@
 
   # OpenMagia
 
-  **A local-first AI video studio with native generation, thoughtful editing, and less software between you and the film.**
+  **A free, open-source multimodal storyboard and local AI video studio. Draft the story, build the cast, review the scenes, then render and edit on your own computer.**
 
   [![Release](https://img.shields.io/badge/release-first%20public%20pass-8B5CF6?style=for-the-badge)](#project-status)
   [![Platform](https://img.shields.io/badge/generation-Apple%20Silicon-111111?style=for-the-badge&logo=apple)](#requirements)
@@ -22,7 +22,21 @@ OpenMagia brings generation, storyboarding, character continuity, and real timel
 
 Built on [h3.c](https://github.com/antirez/h3.c), OpenMagia runs MiniMax H3 natively on Apple Silicon. There are no accounts, no cloud upload requirement, and no maze of disconnected AI tools.
 
+> **Free and open source.** No subscriptions, pricing tiers or paid feature unlocks. OpenMagia is AGPL-3.0; model weights have separate licenses and hardware requirements.
+
 > **Local by default.** Your footage, references, generations, prompts, timelines, and exports live in a folder you control.
+
+## Storyboard, Cast and editing update
+
+Develop a story in the Magia panel with recurring characters, scene drafts, image/video/audio references and visual previews. Generate and approve character references, choose scene assignments, review scene revisions, then send approved scenes to local video production. Generation and placement on the timeline remain separate review steps.
+
+- **Attached text layers:** add and stack text directly in the video Inspector. Expand styling in place, choose installed fonts and edit text, background and glow colors. Linked text follows its clip’s transformations, animations and effects.
+- **Unified Animate panel:** keyframes and transitions share an Add animation chooser, with independent enable/remove controls and centered circular delete buttons.
+- **Direct canvas selection:** select picture or text in the preview as on the timeline; click the surrounding empty canvas to deselect. Connection lines identify attached timeline elements.
+- **Magia edits:** one dedicated sheet lists applied changes and their reset controls. Production summaries explain missing references and use a clear purple confirmation action.
+- **MCP tools:** `propose_captions` exposes text, background and glow styling; `propose_media_sequence` prepares ordered placement of existing library media. Inspect, review, apply and reset through the same editing services.
+
+See the [latest workflow and validation notes](docs/RELEASE_2026_12_14.md).
 
 ## Why OpenMagia
 

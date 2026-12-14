@@ -1,5 +1,6 @@
 """Small immutable contact sheets, decoded once per source revision."""
 import hashlib
+from functools import lru_cache
 import math
 from pathlib import Path
 import subprocess
@@ -42,3 +43,26 @@ def contact_sheet(source, cache, duration):
                         _active.discard(key)
             threading.Thread(target=generate, daemon=True).start()
     return {'file': name, 'ready': False, 'count': 12, 'duration': duration}
+
+
+def audio_waveform(source):
+    """Decode a low-rate mono envelope from the embedded audio stream."""
+    stat=source.stat()
+    return _audio_waveform(str(source),stat.st_size,stat.st_mtime_ns)
+
+
+@lru_cache(maxsize=64)
+def _audio_waveform(source,size,modified):
+    from array import array
+    import sys
+    with _worker:
+        run=subprocess.run(['ffmpeg','-nostdin','-v','error','-i',source,'-map','0:a:0',
+                            '-ac','1','-ar','2000','-f','s16le','pipe:1'],
+                           capture_output=True,timeout=35)
+    if run.returncode:raise ValueError('Could not decode clip audio')
+    samples=array('h')
+    samples.frombytes(run.stdout)
+    if sys.byteorder!='little':samples.byteswap()
+    stride=max(1,math.ceil(len(samples)/1200))
+    peaks=[max(map(abs,samples[i:i+stride]))/32768 for i in range(0,len(samples),stride)]
+    return {'duration':len(samples)/2000,'peaks':peaks}
