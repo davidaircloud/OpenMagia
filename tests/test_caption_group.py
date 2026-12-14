@@ -1,6 +1,7 @@
 import copy
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import tempfile
 import unittest
@@ -26,7 +27,7 @@ class CaptionGroup(unittest.TestCase):
         item=captions.frame_items(independent,captions.timeline(independent),2)[0]
         self.assertNotIn('group',item);self.assertNotIn('parent_filters',item)
 
-    @unittest.skipUnless(sys.platform=='darwin','Requires installed macOS fonts')
+    @unittest.skipUnless(sys.platform=='darwin' and shutil.which('ffmpeg'),'Requires macOS system fonts and FFmpeg')
     def test_native_group_zoom_changes_rendered_text_bounds(self):
         p=self.project();p['captionTracks'][0]['cues'][0]['style']={'y':50}
         def bounds(folder):
@@ -41,7 +42,7 @@ class CaptionGroup(unittest.TestCase):
             self.assertAlmostEqual(zoomed[0]/normal[0],2,delta=.15)
             self.assertAlmostEqual(zoomed[1]/normal[1],2,delta=.25)
 
-    @unittest.skipUnless(sys.platform=='darwin','Requires installed macOS fonts')
+    @unittest.skipUnless(sys.platform=='darwin' and shutil.which('ffmpeg'),'Requires macOS system fonts and FFmpeg')
     def test_linked_transition_plates_render_supported_types(self):
         p=self.project();clip=p['tracks'][0]['clips'][0]
         with tempfile.TemporaryDirectory() as folder:
@@ -52,7 +53,7 @@ class CaptionGroup(unittest.TestCase):
                     result=local_fonts.plate(folder,p['canvas'],items)
                     self.assertTrue(Path(result['path']).is_file())
 
-    @unittest.skipUnless(sys.platform=='darwin','Requires installed macOS fonts')
+    @unittest.skipUnless(sys.platform=='darwin' and shutil.which('ffmpeg'),'Requires macOS system fonts and FFmpeg')
     def test_native_plate_preserves_alpha_with_linked_effects_and_export(self):
         p=self.project();clip=p['tracks'][0]['clips'][0]
         clip.update(zoom=1.2,blur={'amount':2,'enabled':True},color={'exposure':.5},mask={'enabled':True,'type':'rect','x':50,'y':50,'width':100,'height':100})
