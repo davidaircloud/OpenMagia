@@ -130,7 +130,7 @@ See [the Inspector agent guide](docs/INSPECTOR_AGENTS.md) and [Magia chat](docs/
 
 ## Install
 
-The latest editing build is on `feat/fastvideo-mlx`; the matching Pinokio launcher uses the same branch. Existing projects remain local and are excluded from Git.
+The latest editing build is on `main`; the Pinokio launcher installs the same branch. Existing projects remain local and are excluded from Git.
 
 ### Requirements
 
@@ -167,7 +167,7 @@ Songs come from [YuE 2](https://github.com/multimodal-art-projection/YuE) (m-a-p
 Upstream validates YuE 2 on Linux · NVIDIA · 24 GB. OpenMagia measured the Apple Silicon path itself rather than inheriting that claim; the numbers live in [the music design record](docs/YUE_MUSIC_INTEGRATION.md). A song has **no length, tempo, key, reference-audio, or negative-prompt control**, because the model exposes none — tempo and key belong in the style sentence, and YuE 2 decides how long the result is.
 
 ```bash
-git clone --branch feat/fastvideo-mlx https://github.com/davidaircloud/OpenMagia.git
+git clone https://github.com/davidaircloud/OpenMagia.git
 cd OpenMagia
 git clone https://github.com/antirez/h3.c
 ./install.sh
