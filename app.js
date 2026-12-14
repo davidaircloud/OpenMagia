@@ -105,10 +105,12 @@ function saveProjectLayout(){if(!state||!state.slug)return;const layout=collectP
 
 let SKILL_CATALOG = [];
 let SKILL_CATALOG_ERRORS = [];
+let ENGINE_SKILLS = [];
+let pendingModelTab = '';
 let skillCatalogPromise = null;
 async function loadSkillCatalog(force=false){
   if(SKILL_CATALOG.length&&!force)return SKILL_CATALOG;
-  if(!skillCatalogPromise)skillCatalogPromise=api('/api/skills').then(result=>{SKILL_CATALOG=result.skills||[];SKILL_CATALOG_ERRORS=result.errors||[];return SKILL_CATALOG;}).catch(error=>{SKILL_CATALOG_ERRORS=['Skills could not be loaded: '+error.message];return SKILL_CATALOG;}).finally(()=>{skillCatalogPromise=null;});
+  if(!skillCatalogPromise)skillCatalogPromise=api('/api/skills').then(result=>{SKILL_CATALOG=result.skills||[];ENGINE_SKILLS=result.engines||[];SKILL_CATALOG_ERRORS=result.errors||[];return SKILL_CATALOG;}).catch(error=>{SKILL_CATALOG_ERRORS=['Skills could not be loaded: '+error.message];return SKILL_CATALOG;}).finally(()=>{skillCatalogPromise=null;});
   return skillCatalogPromise;
 }
 function customSkills(){try{return JSON.parse(localStorage.getItem('openmagia-custom-skills')||'[]');}catch(_){return [];}}
@@ -4468,14 +4470,14 @@ function setHubView(view) {
   $$('.sideNavItem').forEach(b => b.classList.toggle('active', b.dataset.view === view || (view === 'editor' && b.dataset.view === 'projects')));
   if (view === 'projects') renderGallery();
   if (view === 'assets') renderAssetCenter({force:true});
-  if (view === 'skills') renderSkillsCenter();
+  if (view === 'skills') { renderSkillsCenter(); api('/api/skills/engines').then(result=>{const fresh=result.engines||[];ENGINE_SKILLS=ENGINE_SKILLS.map(card=>{const now=fresh.find(x=>x.id===card.id);return now?{...card,installed:now.installed,ready:now.ready,version:now.version}:card;});if(hubView==='skills')renderSkillsCenter();}).catch(()=>{}); }
   if (view === 'settings') renderSettings();
 }
 
 function modelSettingsFingerprint(value){const installs=value.model_installs||{};return JSON.stringify([(value.fastvideo||{}).ready,value.h3_backend,value.image_model,value.h3_image?.ready,(value.qwen_image||{}).ready,value.h3_bin_ok,value.fl2va,value.ref2va,value.formatter,value.ffmpeg,Object.entries(installs).sort(([a],[b])=>a.localeCompare(b)).map(([id,job])=>[id,job?.status||''])]);}
 function updateModelInstallProgress(){
   const installs=engine.model_installs||{};
-  for(const [component,verb] of [['h3','Downloading'],['h3mlx','Installing'],['fastvideo','Installing'],['formatter','Installing'],['runtime','Installing'],['yue','Installing'],['qwen-image','Installing'],['h3-image','Installing']]){
+  for(const [component,verb] of [['h3','Downloading'],['h3mlx','Installing'],['fastvideo','Installing'],['formatter','Installing'],['runtime','Installing'],['yue','Installing'],['qwen-image','Installing'],['h3-image','Installing'],['huashu-motion','Installing']]){
     const job=installs[component]||{};
     if(job.status!=='running')continue;
     const label=verb+'…'+(Number.isFinite(job.progress)?' '+job.progress+'%':'');
@@ -4545,12 +4547,58 @@ function groupModels(items, groupOf, render, listClass){
   }).join('');
 }
 
+let settingsModelTab='installed';
+function engineSkillSize(bytes){if(!bytes)return '';const mb=bytes/1048576;return mb>=1024?(mb/1024).toFixed(1)+' GB':Math.max(1,Math.round(mb))+' MB';}
+function engineRequirementChips(needs){
+  const chip=(ok,label,hint)=>'<span class="engineNeed '+(ok?'ok':'missing')+'" title="'+esc(hint||'')+'">'+(ok?'✓ ':'✗ ')+esc(label)+'</span>';
+  const node=needs.node||{},chrome=needs.chrome||{},ffmpeg=needs.ffmpeg||{};
+  return '<div class="engineNeeds">'+chip(chrome.ok,chrome.ok?'Chrome found':'Chrome missing',chrome.ok?chrome.path:chrome.message)+chip(ffmpeg.ok,ffmpeg.ok?'FFmpeg found':(ffmpeg.path?'ffprobe missing':'FFmpeg missing'),ffmpeg.ok?ffmpeg.path:ffmpeg.message)+chip(node.ok,node.ok?'Node ready':'Node downloads on install',node.ok?(node.version+' · '+(node.source==='private'?'OpenMagia copy':'already on this computer')):node.message)+'</div>';
+}
+function engineSkillRows(result,installs){
+  if(result.error)return '<p class="modelEmpty">Engine skills could not be checked: '+esc(result.error)+'</p>';
+  const rows=(result.engines||[]).map(item=>{
+    const job=installs[item.id]||{},running=job.status==='running',failed=job.status==='error';
+    const progress=Number.isFinite(job.progress)?' '+job.progress+'%':'';
+    const status=running?esc(job.message||'Installing…')+progress:item.installed?'Installed · '+esc(engineSkillSize(item.size_bytes)):item.present?'Install incomplete':'Not installed';
+    const actions=item.installed
+      ?'<button class="btn ghost" data-engine-update="'+esc(item.id)+'" '+(running?'disabled':'')+'>'+(running?'Checking…':'Check for updates')+'</button><button class="btn ghost danger" data-engine-uninstall="'+esc(item.id)+'" '+(running?'disabled':'')+'>Uninstall</button>'
+      :'<button class="btn primary" data-engine-install="'+esc(item.id)+'" data-install-component="'+esc(item.id)+'" '+(running?'disabled':'')+'>'+(running?'Installing…'+progress:item.present?'Try again':'Install')+'</button>'+(item.present&&!running?'<button class="btn ghost danger" data-engine-uninstall="'+esc(item.id)+'">Remove files</button>':'');
+    const chrome=(item.requirements||{}).chrome||{};
+    return '<div class="engineSkillRow" data-engine-skill="'+esc(item.id)+'"><div class="engineSkillMain"><span class="engineSkillBadge">Engine skill</span><b>'+esc(item.name)+' <small>v'+esc(item.version)+'</small></b><small>Motion films written as code by a smart model and drawn in your own Chrome. Works on any computer. '+esc(item.license)+' · by '+esc(item.author)+' · <a href="'+esc(item.source)+'" target="_blank" rel="noopener">source ↗</a></small>'+engineRequirementChips(item.requirements||{})+(chrome.ok?'':'<small class="engineHint">'+esc(chrome.message)+' <a href="'+esc(chrome.url||'https://www.google.com/chrome/')+'" target="_blank" rel="noopener">Get Chrome ↗</a></small>')+(failed?'<small class="modelInstallError" title="'+esc(job.message||'')+'">'+esc(job.message||'Installation failed')+'</small>':'')+((job.status==='current'||job.status==='ready')&&job.message?'<small class="engineHint">'+esc(job.message)+'</small>':'')+'</div><em>'+status+'</em><div class="managedModelActions">'+actions+'</div></div>';
+  }).join('');
+  return '<p class="engineSkillIntro">Engine skills add a new way to make media. Each one installs into its own folder and is fully removed by Uninstall.</p>'+(rows||'<p class="modelEmpty">No engine skills available.</p>');
+}
+function bindEngineSkillRows(body,result){
+  $$('[data-engine-install]',body).forEach(button=>button.addEventListener('click',()=>{const item=(result.engines||[]).find(x=>x.id===button.dataset.engineInstall);if(item)openEngineSkillLicense(item);}));
+  $$('[data-engine-update]',body).forEach(button=>button.addEventListener('click',async()=>{button.disabled=true;try{pendingModelUpdateNotices.add(button.dataset.engineUpdate);await api('/api/skills/engines/'+button.dataset.engineUpdate+'/install',{method:'POST',body:{update:true}});toast('Checking for updates…','ok');await refresh(true);renderSettings();}catch(error){pendingModelUpdateNotices.delete(button.dataset.engineUpdate);button.disabled=false;toast(error.message,'err');}}));
+  $$('[data-engine-uninstall]',body).forEach(button=>button.addEventListener('click',()=>{const item=(result.engines||[]).find(x=>x.id===button.dataset.engineUninstall);if(item)openEngineSkillUninstall(item);}));
+}
+function openEngineSkillLicense(item){
+  modelLicenseState={engine:item.id,name:item.name};
+  $('#modelLicenseTitle').textContent='Install '+item.name;
+  $('#modelLicenseSubtitle').textContent='An optional engine skill for motion films. About 25 MB, plus Node.js (about 100 MB) if this computer has no Node 22.';
+  $('#modelLicenseBody').innerHTML='<div class="licenseReview"><p>Huashu Motion is MIT-licensed, © 2026 Huashu. OpenMagia downloads version '+esc(item.version)+' from npm, checks its checksum, and keeps it in <code>addons/huashu-motion</code>. Its own studio app is not installed; OpenMagia is the editor.</p><p>Films it makes use <b>GSAP</b>, which comes inside the download under Webflow’s GSAP Standard “no charge” License, not open source. The “Bean Huashu” cartoon character is not MIT and is for demonstration only, so OpenMagia hides that template. Fonts are SIL OFL 1.1, three.js is MIT, and the optional music library is AI-made with no warranty.</p><a class="btn ghost" href="https://github.com/alchaincyf/huashu-motion/blob/main/LICENSE" target="_blank" rel="noopener">Huashu Motion license ↗</a><a class="btn ghost" href="https://github.com/alchaincyf/huashu-motion/blob/main/THIRD_PARTY.md" target="_blank" rel="noopener">Bundled parts and their licenses ↗</a><a class="btn ghost" href="https://gsap.com/community/standard-license/" target="_blank" rel="noopener">GSAP Standard License ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept these licenses.</span></label></div>';
+  const confirm=$('#modelLicenseConfirm');confirm.disabled=true;confirm.textContent='Accept and install';
+  $('#modelLicenseAccept').addEventListener('change',event=>{confirm.disabled=!event.target.checked;});
+  const sheet=$('#modelLicenseSheet');sheet.classList.add('on');sheet.setAttribute('aria-hidden','false');$('#modelLicenseClose').focus({preventScroll:true});
+}
+function openEngineSkillUninstall(item){
+  modelUninstallState={engine:item.id};
+  $('#modelUninstallTitle').textContent='Uninstall '+item.name;
+  $('#modelUninstallSubtitle').textContent='Remove this engine skill and everything it downloaded.';
+  $('#modelUninstallBody').innerHTML='<div class="uninstallModelSummary"><b>Deleted</b><span>'+esc(item.path)+(item.size_bytes?' · '+esc(engineSkillSize(item.size_bytes)):'')+'</span></div><div class="uninstallNotice"><strong>What stays</strong><p>Your projects, media and timeline are not touched. Chrome, FFmpeg and any Node.js that was already on this computer stay too. You can install '+esc(item.name)+' again at any time.</p></div>';
+  const confirm=$('#modelUninstallConfirm');confirm.disabled=false;confirm.textContent='Uninstall and remove files';
+  const sheet=$('#modelUninstallSheet');sheet.classList.add('on');sheet.setAttribute('aria-hidden','false');$('#modelUninstallClose').focus({preventScroll:true});
+}
+function openModelsSkillsTab(){pendingModelTab='skills';closeSkillDetail();setHubView('settings');}
 async function renderSettings() {
   const e = engine || {}; const body = $('#settingsBody'); if (!body) return;
   const versionLabel=e.app_version?(e.app_version+(e.app_build?' · '+e.app_build:'')):'Unavailable · restart OpenMagia';
   let management={hardware:{},catalog:[],installations:[],loras:[]};
   try{management=await api('/api/models/manage');}catch(error){management.error=error.message;}
   const speechStatus=await editorTool('speech-status').catch(()=>({installed:false}));
+  let engineSkills={engines:[],notices:[]};
+  try{engineSkills=await api('/api/skills/engines');}catch(error){engineSkills.error=error.message;}
   settingsModelFingerprint=modelSettingsFingerprint(e);
   const hi=(e.model_installs||{}).h3||{},fi=(e.model_installs||{}).formatter||{},ri=(e.model_installs||{}).runtime||{};
   const installState=(job,ready,verb)=>job.status==='running'?{label:'',button:verb+'…',disabled:true,kind:'running'}:ready?{label:'',button:'Installed',disabled:true,kind:'ready'}:job.status==='error'?{label:'Failed',button:'Try again',disabled:false,kind:'error'}:{label:'',button:'Download',disabled:false,kind:'idle'};
@@ -4573,12 +4621,14 @@ async function renderSettings() {
   const availableItems=(management.catalog||[]).filter(item=>item.compatible);
   const available=groupModels(availableItems, item=>item.media, item=>{const job=(e.model_installs||{})[item.install_component]||{},running=job.status==='running',failed=job.status==='error',progress=Number.isFinite(job.progress)?' '+job.progress+'%':'';return '<div class="backendCard"><div class="backendTitle"><b>'+esc(modelDisplayName(item))+'</b></div><p>'+esc(item.summary)+'</p><small>'+esc(item.disk_gb+' GB disk')+'</small>'+(failed?'<small class="modelInstallError">'+esc(job.message||'Installation failed')+'</small>':'')+'<div class="backendActions">'+(item.installed?'<span>Installed</span>':item.requirements_met?'<button class="btn ghost" data-install-backend="'+esc(item.id)+'" data-install-component="'+esc(item.install_component)+'" '+(running?'disabled':'')+'>'+(running?'Downloading…'+progress:'Install')+'</button>':'<span>Unavailable on this computer</span>')+'</div></div>';},'backendGrid')||'<div class="modelUnavailable"><b>No local generation models are available for this computer.</b></div>';
   const legacyLoras=(management.loras||[]).map(item=>'<div class="loraRow" data-lora="'+esc(item.id)+'"><span><b>'+esc(item.name)+'</b><small>YuE 2 adapter · available in the music composer</small></span><button class="btn ghost danger" data-remove-lora>Remove file</button></div>').join('');
-    body.innerHTML = magiaAgentSettingsHtml() + '<article class="settingsCard modelSettings"><div class="settingsCardHead"><div><h2>Models</h2><small>Manage generation and refinement models.</small></div></div><div class="modelManagerTabs" role="tablist"><button class="on" data-model-tab="installed">Installed</button><button data-model-tab="available">Available</button><button data-model-tab="addons">Add-ons</button></div><section class="modelManagerPane on" data-model-pane="installed">'+installed+'<details class="modelConnect"><summary>Connect an existing model</summary><section class="modelSelection"><div class="modelSelectionHead"><span>Models already downloaded outside OpenMagia</span><button class="btn ghost" id="detectModels">Scan</button></div><div class="modelSelectionFields"><label><select id="detectedModelSelect" class="txt" aria-label="Installed model" disabled><option>Scanning…</option></select></label><label><select id="detectedModelRole" class="txt" aria-label="Model role" disabled><option>Role</option></select></label><button class="btn primary" id="useSelectedModel" disabled>Use</button></div><div id="detectedModelMeta" class="modelSelectionMeta"></div></section></details></section><section class="modelManagerPane" data-model-pane="available">'+available+'</section><section class="modelManagerPane" data-model-pane="addons"><div class="modelInstallOptions">'+formatterInstall+runtimeInstall+'<div class="modelInstallRow"><span><b>Local speech recognition</b><small>Whisper base · '+(speechStatus.installed?'Runtime installed; model downloads on first transcription':'Install from a clip’s Subtitles panel')+'</small></span></div>'+ '</div><div class="loraHead"><div><b>YuE 2 adapters</b><small>Add and select an adapter directly from the music composer. H3 adapters remain unavailable.</small></div></div>'+(legacyLoras?'<div class="loraList">'+legacyLoras+'</div>':'')+'</section></article>' +
+    body.innerHTML = magiaAgentSettingsHtml() + '<article class="settingsCard modelSettings"><div class="settingsCardHead"><div><h2>Models</h2><small>Manage generation and refinement models.</small></div></div><div class="modelManagerTabs" role="tablist"><button class="on" data-model-tab="installed">Installed</button><button data-model-tab="available">Available</button><button data-model-tab="addons">Add-ons</button><button data-model-tab="skills">Skills</button></div><section class="modelManagerPane on" data-model-pane="installed">'+installed+'<details class="modelConnect"><summary>Connect an existing model</summary><section class="modelSelection"><div class="modelSelectionHead"><span>Models already downloaded outside OpenMagia</span><button class="btn ghost" id="detectModels">Scan</button></div><div class="modelSelectionFields"><label><select id="detectedModelSelect" class="txt" aria-label="Installed model" disabled><option>Scanning…</option></select></label><label><select id="detectedModelRole" class="txt" aria-label="Model role" disabled><option>Role</option></select></label><button class="btn primary" id="useSelectedModel" disabled>Use</button></div><div id="detectedModelMeta" class="modelSelectionMeta"></div></section></details></section><section class="modelManagerPane" data-model-pane="available">'+available+'</section><section class="modelManagerPane" data-model-pane="addons"><div class="modelInstallOptions">'+formatterInstall+runtimeInstall+'<div class="modelInstallRow"><span><b>Local speech recognition</b><small>Whisper base · '+(speechStatus.installed?'Runtime installed; model downloads on first transcription':'Install from a clip’s Subtitles panel')+'</small></span></div>'+ '</div><div class="loraHead"><div><b>YuE 2 adapters</b><small>Add and select an adapter directly from the music composer. H3 adapters remain unavailable.</small></div></div>'+(legacyLoras?'<div class="loraList">'+legacyLoras+'</div>':'')+'</section><section class="modelManagerPane" data-model-pane="skills">'+engineSkillRows(engineSkills,e.model_installs||{})+'</section></article>' +
     '<article class="settingsCard aboutCard"><h2>About OpenMagia</h2><p>OpenMagia is a local-first visual workspace for composing, generating, and editing AI video.</p><div class="appVersionRow"><b>Version</b><span>'+esc(versionLabel)+'</span></div><div><b>Source code</b><a href="https://github.com/davidaircloud/OpenMagia" target="_blank" rel="noopener">GitHub repository ↗</a></div><div><b>License</b><span>AGPL-3.0-only</span></div><small>OpenMagia is free software under the GNU Affero General Public License v3.0 only and comes without warranty.</small></article>'+
-    '<article class="settingsCard noticesCard"><h2>Models and open-source notices</h2><div><b>MiniMax H3</b><span>© 2026 MiniMax · Community License</span></div><div><b>Qwen2.5 7B Instruct</b><span>Apache License 2.0</span></div><div><b>YuE 2 runtime</b><span>m-a-p · Apache License 2.0</span></div><div><b>YuE 2 model weights</b><span>m-a-p · CC BY-NC 4.0</span></div><div><b>h3.c</b><span>© 2026 Salvatore Sanfilippo · MIT</span></div><div><b>Qwen Image</b><span>Qwen Research License · noncommercial evaluation</span></div><div><b>FastVideo / FastH3</b><span>Apache-2.0 code · MiniMax H3 Community License weights · optional MLX backend</span></div><div><b>H3MLX</b><span>RobZombAI · MIT · experimental optional backend</span></div><div><b>ffmpeg-skill</b><span><a href="https://github.com/kajisho5/ffmpeg-skill/tree/v0.12.0" target="_blank" rel="noopener">v0.12.0</a> · © 2026 kajisho5 · MIT · workflow inspiration</span></div><div><b>ccv Metal kernels</b><span>© 2010 Liu Liu · BSD-3-Clause</span></div><div><b>llama.cpp / ggml</b><span>© 2023–2026 ggml authors · MIT</span></div><div><b>FFmpeg</b><span>LGPL 2.1+ / optional GPL components</span></div><small>OpenMagia adapts ffmpeg-skill’s typed plan-before-render and verification ideas to its own non-destructive timeline model; no ffmpeg-skill source is bundled. Full terms remain with the linked projects and model sources.</small></article>';
+    '<article class="settingsCard noticesCard"><h2>Models and open-source notices</h2><div><b>MiniMax H3</b><span>© 2026 MiniMax · Community License</span></div><div><b>Qwen2.5 7B Instruct</b><span>Apache License 2.0</span></div><div><b>YuE 2 runtime</b><span>m-a-p · Apache License 2.0</span></div><div><b>YuE 2 model weights</b><span>m-a-p · CC BY-NC 4.0</span></div><div><b>h3.c</b><span>© 2026 Salvatore Sanfilippo · MIT</span></div><div><b>Qwen Image</b><span>Qwen Research License · noncommercial evaluation</span></div><div><b>FastVideo / FastH3</b><span>Apache-2.0 code · MiniMax H3 Community License weights · optional MLX backend</span></div><div><b>H3MLX</b><span>RobZombAI · MIT · experimental optional backend</span></div><div><b>ffmpeg-skill</b><span><a href="https://github.com/kajisho5/ffmpeg-skill/tree/v0.12.0" target="_blank" rel="noopener">v0.12.0</a> · © 2026 kajisho5 · MIT · workflow inspiration</span></div><div><b>ccv Metal kernels</b><span>© 2010 Liu Liu · BSD-3-Clause</span></div><div><b>llama.cpp / ggml</b><span>© 2023–2026 ggml authors · MIT</span></div><div><b>FFmpeg</b><span>LGPL 2.1+ / optional GPL components</span></div>'+(engineSkills.notices||[]).map(row=>'<div><b>'+esc(row.name)+'</b><span>'+esc(row.text)+'</span></div>').join('')+'<small>OpenMagia adapts ffmpeg-skill’s typed plan-before-render and verification ideas to its own non-destructive timeline model; no ffmpeg-skill source is bundled. Huashu Motion and the parts it carries (GSAP, three.js, fonts, music) are downloaded only when you install that engine skill; OpenMagia does not ship them. Full terms remain with the linked projects and model sources.</small></article>';
   const appearance=document.createElement('article');appearance.className='settingsCard appearanceSettings';appearance.innerHTML='<h2>Appearance</h2><label for=appearanceTheme>Theme</label><select id=appearanceTheme class=txt><option value=dark>Dark</option><option value=light>Light</option><option value=studio>Studio</option></select>';body.prepend(appearance);const theme=appearance.querySelector('select');theme.value=document.documentElement.dataset.theme;theme.addEventListener('change',()=>{document.documentElement.dataset.theme=theme.value;localStorage.setItem('openmagiaTheme',theme.value);});
   bindMagiaAgentSettings(body).catch(error=>{const status=$('#magiaConnectionStatus');if(status)status.textContent=error.message;});
-  $$('[data-model-tab]',body).forEach(tab=>tab.addEventListener('click',()=>{$$('[data-model-tab]',body).forEach(x=>x.classList.toggle('on',x===tab));$$('[data-model-pane]',body).forEach(x=>x.classList.toggle('on',x.dataset.modelPane===tab.dataset.modelTab));}));
+  $$('[data-model-tab]',body).forEach(tab=>tab.addEventListener('click',()=>{settingsModelTab=tab.dataset.modelTab;$$('[data-model-tab]',body).forEach(x=>x.classList.toggle('on',x===tab));$$('[data-model-pane]',body).forEach(x=>x.classList.toggle('on',x.dataset.modelPane===tab.dataset.modelTab));}));
+  const fromLink=!!pendingModelTab,wantedTab=pendingModelTab||settingsModelTab;pendingModelTab='';const wanted=wantedTab&&$('[data-model-tab="'+wantedTab+'"]',body);if(wanted&&wantedTab!=='installed'){wanted.click();if(fromLink)wanted.closest('.modelSettings')?.scrollIntoView({block:'start'});}
+  bindEngineSkillRows(body,engineSkills);
   $$('[data-install-backend]',body).forEach(button=>button.addEventListener('click',()=>{const item=(management.catalog||[]).find(entry=>entry.id===button.dataset.installBackend);if(item)openModelLicense(item);}));
   $$('[data-uninstall-model]',body).forEach(button=>button.addEventListener('click',()=>openModelUninstall(button.dataset.uninstallModel,management)));
   $$('[data-use-image-backend]',body).forEach(button=>button.addEventListener('click',async()=>{
@@ -4717,6 +4767,7 @@ function kickAutoplay(root){
   });
 }
 function skillPreviewMarkup(skill,variant='card'){
+  if(skill.kind==='engine')return variant==='detail'?'<div class="skillStylePreview engineSkillArt"><span>'+esc(skill.icon||'◐')+'</span><small>HTML motion films · drawn in your Chrome</small></div>':'<span class="engineSkillArt"><span>'+esc(skill.icon||'◐')+'</span><small>Engine skill</small></span>';
   if(skill.custom)return variant==='detail'?'<div class="skillStylePreview customSkillArt">✦</div>':'✦';
   if(skill.type==='music')return variant==='detail'?'<div class="skillStylePreview musicSkillArt"><span>'+esc(skill.icon||'♫')+'</span><small>Music direction for YuE 2</small></div>':'<span class="musicSkillGlyph">'+esc(skill.icon||'♫')+'</span>';
   const id=esc(skill.id);
@@ -4750,9 +4801,9 @@ function renderSkillsCenter() {
   if(notice){notice.hidden=!SKILL_CATALOG_ERRORS.length;notice.replaceChildren();if(SKILL_CATALOG_ERRORS.length){const message=document.createElement('span');message.textContent=SKILL_CATALOG_ERRORS.join(' ');const retry=document.createElement('button');retry.className='btn';retry.textContent='Retry';retry.addEventListener('click',async()=>{retry.disabled=true;await loadSkillCatalog(true);renderSkillsCenter();});notice.append(message,retry);}}
   const q = ($('#skillSearch').value || '').toLowerCase();
   const projectStyles=(state.project_style_skills||[]).map(s=>{const owner=s.project_name||state.name,scenes=s.scene_count??state.scenes.length,characters=s.character_count??state.characters.length,anchor=s.anchor_media_name||(s.anchor_media_id&&mediaById(s.anchor_media_id)||{}).name;return {...s,projectStyle:true,custom:true,project_name:owner,description:'Created for '+owner+' from '+scenes+' generated scene'+(scenes===1?'':'s')+', '+characters+' character lock'+(characters===1?'':'s')+(anchor?', anchored to '+anchor:'')+'.'};});
-  const catalog = [...projectStyles,...customSkills(), ...SKILL_CATALOG];
+  const catalog = [...ENGINE_SKILLS,...projectStyles,...customSkills(), ...SKILL_CATALOG];
   const skills = catalog.filter(s => {
-    const group = s.projectStyle ? 'project-style' : (s.custom ? 'custom' : ((s.source || '').includes('community') ? 'community' : 'prompt'));
+    const group = s.kind==='engine' ? 'engine' : s.projectStyle ? 'project-style' : (s.custom ? 'custom' : ((s.source || '').includes('community') ? 'community' : 'prompt'));
     const type = s.type || 'video';
     return (skillTypeFilter === 'all' || type === skillTypeFilter) && (skillFilter === 'all' || group === skillFilter) && (s.name + ' ' + s.description).toLowerCase().includes(q);
   });
@@ -4762,8 +4813,9 @@ function renderSkillsCenter() {
   }
   for (const s of skills) {
     const card = document.createElement('button'); card.className = 'hubCard'; card.innerHTML = '<div class="skillArt'+(s.custom?' customSkillArt':'')+'">'+skillPreviewMarkup(s,'card')+'</div><div class="hubMeta"><h3></h3><p></p><span class="hubBadge"></span></div>';
-    bindSkillPreviewFallback(card); card.querySelector('h3').textContent = s.name; card.querySelector('p').textContent = s.description; card.querySelector('.hubBadge').textContent = s.projectStyle?'Custom · project style':(s.custom ? 'Your prompt skill' : (s.source_label||'OpenMagia workflow'));
-    card.addEventListener('click', () => openSkillDetail(s)); grid.appendChild(card);
+    bindSkillPreviewFallback(card); card.querySelector('h3').textContent = s.name; card.querySelector('p').textContent = s.description; card.querySelector('.hubBadge').textContent = s.kind==='engine'?'Engine skill · '+(s.installed?'Installed':'Not installed'):s.projectStyle?'Custom · project style':(s.custom ? 'Your prompt skill' : (s.source_label||'OpenMagia workflow'));
+    if(s.kind==='engine')card.classList.add('engineSkillCard');
+    card.addEventListener('click', () => s.kind==='engine'?openEngineSkillDetail(s):openSkillDetail(s)); grid.appendChild(card);
   }
   kickAutoplay(grid);
 }
@@ -4792,6 +4844,25 @@ async function openSkillDetail(s, origin='skills-menu') {
     s.specification=specification;activePromptSkill=s;closeSkillDetail();setHubView('editor');setInspectorTab('generate');renderActivePromptSkill();$('#genPrompt').focus();toast(s.name+' attached to the prompt','ok');
   });
   const del=body.querySelector('#deleteProjectStyle');if(del)del.addEventListener('click',async()=>{if(!confirm('Delete this project style? New generations will stop using it if it is active.'))return;await api('/api/project/styles/'+encodeURIComponent(s.id),{method:'DELETE'});state.project_style_skills=(state.project_style_skills||[]).filter(x=>x.id!==s.id);if((state.style_profile||{}).skill_id===s.id){state.style_profile={name:'No project style',prompt:'',skill_id:null,source:'custom'};state.base_prompt='';}closeSkillDetail();renderSkillsCenter();toast('Project style deleted','ok');});
+}
+async function openEngineSkillDetail(s){
+  const request=++skillDetailRequest,body=$('#skillDetailBody'),sheet=$('#skillDetail');
+  $('#skillDetailTitle').textContent=s.name;
+  $('#skillDetailSubtitle').textContent='Engine skill · by '+(s.author||'unknown')+' · '+(s.license||'')+' · v'+(s.version||'');
+  const notices=(s.notices||[]).map(row=>'<div><b>'+esc(row.name)+'</b><span>'+esc(row.text)+'</span></div>').join('');
+  const head='<div class="skillDetailScroll">'+skillPreviewMarkup(s,'detail')+'<span class="scopeLabel">ENGINE SKILL</span><p class="skillDetailDescription"></p><div class="engineSkillNotices">'+notices+'</div>';
+  const foot=s.installed
+    ?'<div class="skillSheetFoot"><button class="btn ghost" id="engineSkillManage">Manage in Models → Skills</button><button class="btn primary" disabled title="Motion films arrive in the next step">Use in Generate · coming soon</button></div>'
+    :'<div class="skillSheetFoot"><button class="btn primary" id="engineSkillManage">Install from Models → Skills</button></div>';
+  body.innerHTML=head+(s.installed?'<h3>Complete skill (Huashu Motion’s rulebook)</h3><pre class="skillSpec">Loading…</pre>':'<p class="pickerDetailNote">Install it to read the full rulebook the AI follows and to make motion films.</p>')+'</div>'+foot;
+  body.querySelector('.skillDetailDescription').textContent=s.description;
+  body.querySelector('#engineSkillManage').addEventListener('click',openModelsSkillsTab);
+  revealSideSheet(sheet,$('.skillSheetPanel',sheet));
+  if(!s.installed)return;
+  let text='';
+  try{const response=await fetch('/api/skills/engines/'+encodeURIComponent(s.id)+'/SKILL.md',{cache:'no-store'});if(!response.ok)throw new Error('The rulebook could not be read.');text=await response.text();}catch(error){text=error.message;}
+  if(request!==skillDetailRequest)return;
+  const spec=body.querySelector('.skillSpec');if(spec)spec.textContent=text;
 }
 function closeSkillDetail(){ skillDetailRequest++;sideSheetOpenToken++;$('#skillDetail').classList.remove('on'); $('#skillDetail').setAttribute('aria-hidden','true'); }
 
@@ -4975,9 +5046,9 @@ function bindEvents() {
   $('#skillDetail .sheetScrim').addEventListener('click', closeSkillDetail);
   $('#skillDetail .detailClose').addEventListener('click', closeSkillDetail);
   $('#modelUninstallScrim').addEventListener('click',closeModelUninstall);$('#modelUninstallClose').addEventListener('click',closeModelUninstall);$('#modelUninstallCancel').addEventListener('click',closeModelUninstall);
-  $('#modelUninstallConfirm').addEventListener('click',async()=>{if(!modelUninstallState)return;const button=$('#modelUninstallConfirm');button.disabled=true;try{const result=await api('/api/models/installations/'+modelUninstallState.installationId,{method:'DELETE'});toast('Removed '+result.removed,'ok');closeModelUninstall();await refresh(true);renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}});
+  $('#modelUninstallConfirm').addEventListener('click',async()=>{if(!modelUninstallState)return;const button=$('#modelUninstallConfirm');button.disabled=true;if(modelUninstallState.engine){try{await api('/api/skills/engines/'+modelUninstallState.engine,{method:'DELETE'});toast('Huashu Motion removed','ok');closeModelUninstall();await refresh(true);await loadSkillCatalog(true);renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}return;}try{const result=await api('/api/models/installations/'+modelUninstallState.installationId,{method:'DELETE'});toast('Removed '+result.removed,'ok');closeModelUninstall();await refresh(true);renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}});
   $('#modelLicenseScrim').addEventListener('click',closeModelLicense);$('#modelLicenseClose').addEventListener('click',closeModelLicense);$('#modelLicenseCancel').addEventListener('click',closeModelLicense);
-  $('#modelLicenseConfirm').addEventListener('click',async()=>{if(!modelLicenseState)return;const button=$('#modelLicenseConfirm'),component=modelLicenseState.component,name=modelLicenseState.name;button.disabled=true;try{await api('/api/models/install',{method:'POST',body:{component,accepted_license:true}});localStorage.setItem('openmagiaH3LicenseAccepted','true');toast(name+' download started','ok');closeModelLicense();await refresh();renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}});
+  $('#modelLicenseConfirm').addEventListener('click',async()=>{if(!modelLicenseState)return;const button=$('#modelLicenseConfirm'),component=modelLicenseState.component,name=modelLicenseState.name;button.disabled=true;if(modelLicenseState.engine){try{await api('/api/skills/engines/'+modelLicenseState.engine+'/install',{method:'POST',body:{accepted_license:true}});toast(name+' installation started','ok');closeModelLicense();await refresh(true);renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}return;}try{await api('/api/models/install',{method:'POST',body:{component,accepted_license:true}});localStorage.setItem('openmagiaH3LicenseAccepted','true');toast(name+' download started','ok');closeModelLicense();await refresh();renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}});
   // generate
   $('#genBtn').addEventListener('click', generate);
   $('#genType').value='video';

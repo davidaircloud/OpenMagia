@@ -74,6 +74,26 @@ story formula rewrite a lyric into scene directions. See
   same time: the style owns continuity; the skill owns how the new scene is
   directed.
 
+## Engine skills
+
+An engine skill is different from a prompt skill: it adds a new way to make
+media instead of shaping an H3 prompt. The first one is
+[Huashu Motion](https://github.com/alchaincyf/huashu-motion) (MIT), which
+writes motion films as HTML + GSAP code and draws them frame by frame in the
+user's own Chrome.
+
+- It is optional. Nothing from it is in this repository. Settings → Models →
+  Skills downloads the pinned npm package (checksum verified) into
+  `addons/huashu-motion/`, plus a private Node.js 22 when the computer has none.
+- `huashu_motion.py` owns install, state and uninstall. The install receipt
+  lists exactly one folder, and Uninstall deletes only that folder.
+- `om` runs with `OM_HOME`, `OM_MUSIC`, `OM_SAMPLES` and `HOME` pointed inside
+  the add-on folder, so its caches are removed with it.
+- Engine skills come from `/api/skills` as `engines` with `"kind": "engine"`;
+  they are never mixed into the prompt-skill catalog.
+- GSAP's free license forbids no-code visual animation builders, so films are
+  edited through text, values and AI requests, never a keyframe editor.
+
 ## Adding a bundled skill
 
 1. Create `skills/openmagia/<skill-id>/SKILL.md`.

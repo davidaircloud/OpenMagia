@@ -12,6 +12,7 @@ import continuity_repair
 import qwen_image
 import h3_image
 import fast_video
+import huashu_motion
 from model_readiness import partition_ready
 import hashlib
 import json
@@ -1852,6 +1853,27 @@ def install_model_component(component, update=False):
         if snapshot:
             try: Path(snapshot).unlink()
             except OSError: pass
+
+
+def install_engine_skill(update=False):
+    """Install or re-check the optional Huashu Motion engine skill in the background."""
+    component = huashu_motion.ID
+    def report(message, progress=None):
+        job = {"status": "running", "message": message}
+        if progress is not None:
+            job["progress"] = progress
+        model_installs[component] = job
+    try:
+        huashu_motion.install(report, update=update)
+        if update:
+            model_installs[component] = {"status": "current",
+                                         "message": huashu_motion.update_message(huashu_motion.latest_upstream_version())}
+        else:
+            chrome = huashu_motion.find_chrome()
+            model_installs[component] = {"status": "ready", "message": "Huashu Motion installed" +
+                                         ("" if chrome["ok"] else ". " + chrome["message"])}
+    except Exception as exc:
+        model_installs[component] = {"status": "error", "message": str(exc)}
 
 
 def push_timeline_undo(project,include_analysis=False,include_names=False):
@@ -6265,7 +6287,20 @@ class Handler(BaseHTTPRequestHandler):
                                "max_seconds": 15, "fps": 24,
                                "max_references": MAX_REFERENCES})
         if p == "/api/skills":
-            return self._json(skill_catalog_report())
+            return self._json({**skill_catalog_report(), "engines": [huashu_motion.skill_entry()]})
+        if p == "/api/skills/engines":
+            return self._json({"engines": [huashu_motion.state()], "notices": huashu_motion.NOTICES})
+        if p == "/api/skills/engines/huashu-motion/SKILL.md":
+            try:
+                body = huashu_motion.skill_markdown().encode("utf-8")
+            except (ValueError, OSError) as exc:
+                return self._json({"error": str(exc)}, 404)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if p == "/api/models/discover":
             return self._json({"sources": discover_model_sources()})
         if p in ("/api/music/state", "/api/music/check"):
@@ -6382,6 +6417,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(plugin_registry.update(plugin_settings.group(1), settings=body["settings"]))
             except PluginError as exc:
                 return self._json({"error": str(exc)}, 403)
+        if p == "/api/skills/engines/huashu-motion/install":
+            b = self._body()
+            with model_install_lock:
+                if model_installs.get(huashu_motion.ID, {}).get("status") == "running":
+                    return self._json({"ok": True, "status": "running"})
+                model_installs[huashu_motion.ID] = {"status": "running", "message": "Preparing download…"}
+            threading.Thread(target=install_engine_skill, args=(bool(b.get("update")),), daemon=True).start()
+            return self._json({"ok": True, "status": "running"})
         if p == "/api/models/install":
             b = self._body()
             component = str(b.get("component") or "")
@@ -7492,6 +7535,16 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError,KeyError,TypeError) as exc:
                 return self._json({'error':str(exc)},400)
 
+        if p == "/api/skills/engines/huashu-motion":
+            with model_install_lock:
+                if model_installs.get(huashu_motion.ID, {}).get("status") == "running":
+                    return self._json({"error": "Wait for the Huashu Motion installation to finish."}, 400)
+                try:
+                    result = huashu_motion.uninstall()
+                except (ValueError, OSError) as exc:
+                    return self._json({"error": str(exc)}, 400)
+                model_installs.pop(huashu_motion.ID, None)
+            return self._json(result)
         model_installation = re.match(r"^/api/models/installations/([a-z0-9-]+)$", p)
         if model_installation:
             try: return self._json(uninstall_managed_model(model_installation.group(1)))
