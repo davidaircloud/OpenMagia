@@ -38,7 +38,7 @@ class HuashuMotionTests(unittest.TestCase):
         addons = self.root / "addons"
         home = addons / "huashu-motion"
         self.patches = [mock.patch.object(huashu_motion, name, value) for name, value in {
-            "ADDONS": addons, "HOME": home, "PACKAGE": home / "package", "NODE_HOME": home / "node",
+            "ADDONS": addons, "HOME": home, "PACKAGE": home / "package", "NODE_HOME": home / "node", "BIN": home / "bin",
             "DATA_HOME": home / "home", "RECEIPT": home / "installed.json"}.items()]
         for patch in self.patches:
             patch.start()
@@ -69,7 +69,8 @@ class HuashuMotionTests(unittest.TestCase):
         return [mock.patch.object(huashu_motion, "_download", side_effect=download),
                 mock.patch.object(huashu_motion, "PACKAGE_INTEGRITY", integrity(archive)),
                 mock.patch.object(huashu_motion, "find_node", return_value=node),
-                mock.patch.object(huashu_motion.subprocess, "run", return_value=version)]
+                mock.patch.object(huashu_motion.subprocess, "run", return_value=version),
+                mock.patch.object(huashu_motion, "find_ffmpeg", return_value={"ok": True, "path": "ffmpeg", "ffprobe": "ffprobe"})]
 
     def run_install(self, archive, **kwargs):
         patches = self.fake_install(archive)
@@ -168,6 +169,41 @@ class HuashuMotionTests(unittest.TestCase):
         names = [row["name"] for row in entry["notices"]]
         self.assertIn("Huashu Motion", names)
         self.assertTrue(any(name.startswith("GSAP") for name in names))
+
+    def test_missing_ffprobe_is_installed_into_the_addon(self):
+        archive = tarball(self.root / "ffprobe.tgz", {"package/ffprobe": "binary", "package/ffprobe.exe": "binary",
+                                                       "package/README.md": "x"})
+        def download(url, target, report, label):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(archive.read_bytes())
+            return target
+        key = huashu_motion.platform_key()
+        build = (huashu_motion.FFPROBE_BUILDS.get(key) or ("u", "", 1))[0], integrity(archive), 1
+        with mock.patch.object(huashu_motion, "_download", side_effect=download), \
+             mock.patch.dict(huashu_motion.FFPROBE_BUILDS, {key: build}):
+            huashu_motion.HOME.mkdir()
+            huashu_motion._install_ffprobe(lambda *args: None)
+        name = "ffprobe.exe" if key.startswith("win") else "ffprobe"
+        self.assertTrue((huashu_motion.BIN / name).is_file())
+        self.assertFalse((huashu_motion.BIN / "README.md").exists())
+        env = huashu_motion.om_env({"PATH": "/usr/bin"})
+        self.assertIn(str(huashu_motion.BIN), env["PATH"])
+
+    def test_install_refuses_without_ffmpeg_and_fetches_ffprobe_when_missing(self):
+        patches = self.fake_install(self.package())[:4]
+        for patch in patches:
+            patch.start()
+        try:
+            with mock.patch.object(huashu_motion, "find_ffmpeg", return_value={"ok": False, "path": "", "ffprobe": ""}):
+                with self.assertRaisesRegex(ValueError, "Generation tools"):
+                    huashu_motion.install(lambda *args: None)
+            with mock.patch.object(huashu_motion, "find_ffmpeg", return_value={"ok": False, "path": "ffmpeg", "ffprobe": ""}), \
+                 mock.patch.object(huashu_motion, "_install_ffprobe") as ffprobe:
+                huashu_motion.install(lambda *args: None)
+                ffprobe.assert_called_once()
+        finally:
+            for patch in reversed(patches):
+                patch.stop()
 
     def test_update_message_never_moves_past_the_tested_pin(self):
         self.assertIn("up to date", huashu_motion.update_message(huashu_motion.VERSION))

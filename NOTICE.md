@@ -77,7 +77,8 @@ OpenMagia would not exist without them.
 - License: MIT License — Copyright (c) 2026 Huashu
 - Role: downloaded only when the user installs it from Settings → Models →
   Skills, into `addons/huashu-motion/`, together with a private Node.js 22
-  runtime (MIT, nodejs.org) when the computer has none. Nothing from it is
+  runtime (MIT, nodejs.org) and a static ffprobe (FFmpeg, LGPL/GPL, from
+  the `@ffprobe-installer` npm packages) when the computer has none. Nothing from it is
   committed to or shipped with this repository. Its studio app is not
   installed. Uninstall deletes that one folder.
 - Downloaded components that OpenMagia does not ship, each under its own
