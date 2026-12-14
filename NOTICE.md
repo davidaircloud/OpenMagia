@@ -81,6 +81,9 @@ OpenMagia would not exist without them.
   the `@ffprobe-installer` npm packages) when the computer has none. Nothing from it is
   committed to or shipped with this repository. Its studio app is not
   installed. Uninstall deletes that one folder.
+- Preview clips: `assets/skill-previews/huashu-motion*` are re-encoded
+  excerpts of two films from Huashu Motion's README (`docs/media/hero.gif`
+  and `docs/media/sixteen-cuts.gif`), MIT — Copyright (c) 2026 Huashu.
 - Downloaded components that OpenMagia does not ship, each under its own
   license (see the package's `THIRD_PARTY.md`):
   - GSAP 3.14.2 — Webflow, GSAP Standard "no charge" License (not open
