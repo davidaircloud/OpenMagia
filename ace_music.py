@@ -12,8 +12,18 @@ ROOT = Path(__file__).resolve().parent
 HOME = ROOT / "addons" / "ace-music"
 CLI = HOME / "bin" / "acemusic"
 NAME = "ACE Music V1 Flash"
-VERSION = "v0.1.0"
+VERSION = "v0.4.0"
 RECEIPT = HOME / "installed.json"
+PORT = int(os.environ.get("OPENMAGIA_ACE_PORT", "23779"))
+HOST = "http://127.0.0.1:%d" % PORT
+
+
+def installed_version():
+    """The release recorded when the engine was installed, or None."""
+    try:
+        return str(json.loads(RECEIPT.read_text()).get("version") or "") or None
+    except (OSError, ValueError):
+        return None
 
 
 def state():
@@ -26,14 +36,18 @@ def state():
         except (OSError, ValueError, KeyError):
             ready = False
     return {"ready": ready, "present": HOME.exists(), "installed": ready,
-            "name": NAME, "path": str(HOME)}
+            "name": NAME, "path": str(HOME), "version": installed_version(),
+            "outdated": ready and installed_version() != VERSION}
 
 
 def install(report):
+    """Install or upgrade to VERSION. Returns "installed", "updated" or "current"."""
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
         raise ValueError("Managed ACE Music currently requires Apple Silicon.")
     HOME.mkdir(parents=True, exist_ok=True)
-    if not CLI.is_file():
+    had_cli = CLI.is_file()
+    upgrading = had_cli and installed_version() != VERSION
+    if not had_cli or upgrading:
         release = "https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/download/" + VERSION
         archive = HOME / "release.tar.gz"
         report("Downloading ACE Music")
@@ -46,6 +60,12 @@ def install(report):
             for item in package.getmembers():
                 if item.name != "acemusic" or not item.isfile():
                     raise ValueError("Unexpected ACE Music release entry.")
+            if upgrading:
+                # The old engine stays in place until the new one is verified.
+                report("Stopping ACE Music")
+                subprocess.run([str(CLI), "service", "stop"], env=dict(os.environ, ACEMUSIC_HOST=HOST),
+                               timeout=60, capture_output=True)
+                CLI.unlink()
             package.extractall(HOME / "bin")
     for command in ("setup", "download"):
         report("Preparing runtime" if command == "setup" else "Downloading music models")
@@ -56,6 +76,7 @@ def install(report):
     temporary = RECEIPT.with_suffix(".tmp")
     temporary.write_text(json.dumps({"version": VERSION, "files": files}))
     temporary.replace(RECEIPT)
+    return "updated" if upgrading else ("current" if had_cli else "installed")
 
 
 def generate(scene, output, cancelled, report):
@@ -69,10 +90,10 @@ def generate(scene, output, cancelled, report):
         command.extend(["--lyrics", str(params["lyrics"])])
     if params.get("plan_mode") not in ("none", "off"):
         command.append("--abc")
-    env = dict(os.environ, ACEMUSIC_HOST="http://127.0.0.1:23779")
+    env = dict(os.environ, ACEMUSIC_HOST=HOST)
     report("Starting ACE Music")
     subprocess.run([str(CLI), "service", "start", "--models", str(HOME / "models"),
-                    "--out", str(HOME / "library"), "--port", "23779"], env=env, check=True,
+                    "--out", str(HOME / "library"), "--port", str(PORT)], env=env, check=True,
                    stdout=subprocess.DEVNULL)
     with output.with_suffix(".log").open("w") as log:
         proc = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)

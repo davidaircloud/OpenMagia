@@ -229,6 +229,8 @@ for native-resolution samples, matched prompts and seeds, and render times.
 On Apple Silicon, install ACE Music V1 Flash in Settings → Models → Available,
 then choose Use in the Music group. Generate instrumental music or songs with
 lyrics, a seed and a target duration of up to 600 seconds. YuE adapters and supplied
-ABC scores are disabled for this backend. Weights live in addons/ace-music; the
+ABC scores are disabled for this backend. OpenMagia pins ACE Music release v0.4.0;
+an older install keeps working and Check for updates in Settings → Models upgrades it
+(the new release downloads its own model files). Weights live in addons/ace-music; the
 upstream installer manages its Python runtime in the user application support folder.
 Code is Apache-2.0 and weights use the [ACE Music community license](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE).

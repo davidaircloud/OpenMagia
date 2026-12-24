@@ -756,7 +756,7 @@ def uninstall_managed_model(installation_id):
             MODEL_SOURCE_FILE.write_text(json.dumps(_saved_model_sources, indent=2) + "\n")
         return {"ok":True, "removed":str(target), "active_removed":was_active}
     if item.get("backend_id") == "ace-music":
-        subprocess.run([str(ace_music.CLI), "service", "stop"], env=dict(os.environ, ACEMUSIC_HOST="http://127.0.0.1:23779"), check=True)
+        subprocess.run([str(ace_music.CLI), "service", "stop"], env=dict(os.environ, ACEMUSIC_HOST=ace_music.HOST), check=True)
         shutil.rmtree(ace_music.HOME)
         registry["installations"] = [x for x in items if x.get("id") != installation_id]
         _save_model_registry(registry)
@@ -1755,8 +1755,13 @@ def install_model_component(component, update=False):
     model_installs[component] = {"status": "running", "message": "Preparing download…"}
     if component == "ace-music":
         try:
-            ace_music.install(lambda message: model_installs.update({component: {"status": "running", "message": message}}))
-            model_installs[component] = {"status": "ready", "message": "ACE Music installed"}
+            if active_job or queue:
+                raise ValueError("Wait for generation to finish before installing ACE Music.")
+            outcome = ace_music.install(lambda message: model_installs.update({component: {"status": "running", "message": message}}))
+            model_installs[component] = (
+                {"status": "updated", "message": "ACE Music updated to " + ace_music.VERSION} if outcome == "updated" else
+                {"status": "current", "message": "ACE Music " + ace_music.VERSION + " is installed."} if update and outcome == "current" else
+                {"status": "ready", "message": "ACE Music installed"})
         except Exception as exc:
             model_installs[component] = {"status": "error", "message": str(exc)}
         return
