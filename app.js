@@ -1609,6 +1609,8 @@ function renderInspector({preserveScroll=false}={}) {
   const editingLayer=document.activeElement?.closest('.clipTextLayer');
   const editingOwner=sel?.type==='clip'?sel.id:sel?.type==='caption'?captionView.cues.find(cue=>cue.id===sel.id)?.owner_clip_id:null;
   if(editingLayer&&document.activeElement.tagName==='TEXTAREA'&&editingLayer.dataset.clipOwner===editingOwner)return;
+  // A background poll must not take the cursor out of a song edit being typed.
+  if(preserveScroll&&document.activeElement?.matches('.songEditField input,.songEditField textarea,.songEditField select'))return;
   const scroller=$('#rightCol'),previousScroll=preserveScroll&&scroller?scroller.scrollTop:0;
   const body = $('#inspBody'); const hint = $('#inspHint');
   // Background job polling calls renderAll repeatedly. Replacing an actively
@@ -1676,6 +1678,65 @@ function generationMetadataField(m){
  if(m.transcript?.lyric_coverage!==undefined){const status=document.createElement('p');status.textContent=`Lyrics aligned: ${Math.round(m.transcript.lyric_coverage*100)}%. Review word timing before export.`;field.appendChild(status);if(m.transcript.unaligned_lyrics?.length){const missing=document.createElement('p');missing.textContent='Unaligned words: '+m.transcript.unaligned_lyrics.join(' ');field.appendChild(missing);}}
  return field;
 }
+/* Song edits run on the local ACE Music engine. Each one makes a new song in Media. */
+const SONG_EDITS=[
+  {id:'replace',name:'Replace a section',help:'Write new music between two times. The rest of the song stays.',fields:['from','to','length'],words:true},
+  {id:'insert',name:'Insert music',help:'Add new music at a point in the song.',fields:['from','length'],words:true},
+  {id:'remove',name:'Remove a section',help:'Cut out the music between two times and join the rest.',fields:['from','to']},
+  {id:'extend',name:'Extend the ending',help:'Add new music after the end of the song.',fields:['length'],words:true},
+  {id:'continue',name:'Rewrite from a point',help:'Keep the start and write the rest of the song again.',fields:['from'],words:true},
+  {id:'rerender',name:'Render again',help:'Keep the same notes and words, and render the audio again.',fields:['strength']}
+];
+const songEditDrafts={};
+function songEditField(m,clip){
+  if(!m||m.kind!=='audio'||m.status&&m.status!=='ready')return null;
+  const status=engine?.ace_music||{},made=m.generation?.engine==='ace-music'||!!m.ace_song_id;
+  if(!status.ready)return null;
+  const duration=+m.duration||0,round=value=>Math.round(value*100)/100;
+  if(!songEditDrafts[m.id]){
+    const at=clip&&playTime>=clip.start&&playTime<clip.start+clipDuration(clip)?(+clip.in||0)+(playTime-clip.start)*(+clip.speed||1):duration/3;
+    const from=round(clamp(at,Math.min(1,duration/2),Math.max(1,duration-1)));
+    songEditDrafts[m.id]={open:false,action:'replace',from,to:round(Math.min(duration,from+8)),length:'',strength:1,hissyfilter:0,lyrics:String(m.generation?.params?.lyrics||''),description:String(m.generation?.prompt||'')};
+  }
+  const draft=songEditDrafts[m.id],field=document.createElement('details'),summary=document.createElement('summary'),content=div('songEditContent');
+  field.className='field songEditField';field.open=draft.open;summary.textContent='Edit song';field.append(summary,content);field.addEventListener('toggle',()=>{draft.open=field.open;});
+  const note=(text,button)=>{const p=document.createElement('p');p.textContent=text;content.appendChild(p);if(button)content.appendChild(button);return field;};
+  if(status.outdated)return note('Update ACE Music to edit songs. Open Models and select Check for updates.',toolButton('Open Models',()=>setHubView('settings')));
+  if(!made&&!status.encoder)return note('Editing a song that ACE Music did not make needs its audio encoder.',toolButton('Get the audio encoder',openModelAddons));
+  const labelled=(text,input)=>{const wrap=div('field'),label=document.createElement('label');label.textContent=text;input.classList.add('txt');input.setAttribute('aria-label',text);wrap.append(label,input);return wrap;};
+  const number=(name,text,min,max,step,placeholder)=>{const input=document.createElement('input');input.type='number';input.min=min;input.max=max;input.step=step;input.value=draft[name];if(placeholder)input.placeholder=placeholder;input.addEventListener('input',()=>{draft[name]=input.value;});return labelled(text,input);};
+  const words=(name,text,rows)=>{const input=document.createElement('textarea');input.rows=rows;input.spellcheck=false;input.value=draft[name];input.addEventListener('input',()=>{draft[name]=input.value;});return labelled(text,input);};
+  const select=document.createElement('select');select.innerHTML=SONG_EDITS.map(item=>'<option value="'+item.id+'">'+esc(item.name)+'</option>').join('');select.value=draft.action;
+  const options=div('songEditOptions');content.append(labelled('Change',select),options);
+  const render=()=>{
+    const edit=SONG_EDITS.find(item=>item.id===draft.action);options.replaceChildren();
+    const help=document.createElement('p');help.textContent=edit.help;options.appendChild(help);
+    const row=div('songEditTimes');
+    if(edit.fields.includes('from'))row.appendChild(number('from',edit.id==='insert'||edit.id==='continue'?'At (seconds)':'From (seconds)',0,duration,.01));
+    if(edit.fields.includes('to'))row.appendChild(number('to','To (seconds)',0,duration,.01));
+    if(edit.fields.includes('length'))row.appendChild(number('length','New music (seconds)',.1,600,.1,edit.id==='replace'?'Same length':'8'));
+    if(edit.fields.includes('strength'))row.appendChild(number('strength','Variation (0.05 to 1)',.05,1,.05));
+    options.appendChild(row);
+    if(edit.words){options.append(words('description','Description',3),words('lyrics','Lyrics (the whole song, with your changes)',6));}
+    else if(!made)options.appendChild(words('description','Describe the song',3));
+    if(status.encoder)options.appendChild(number('hissyfilter','Hissyfilter (0 to 1)',0,1,.05));
+  };
+  select.addEventListener('change',()=>{draft.action=select.value;render();});render();
+  const make=toolButton('Make new version',async button=>{
+    const edit=SONG_EDITS.find(item=>item.id===draft.action),song={action:edit.id,media_id:m.id};
+    for(const name of edit.fields){const value=draft[name]===''&&name==='length'&&edit.id!=='replace'?8:draft[name];if(value!=='')song[name]=Number(value);}
+    if(edit.words||!made)song.description=draft.description.trim();
+    if(edit.words)song.lyrics=draft.lyrics.trim();
+    button.disabled=true;
+    try{
+      const scene=await api('/api/scenes',{method:'POST',body:{generation_type:'music',params:{song_edit:song,seed:Math.floor(Math.random()*1e9),...(status.encoder&&+draft.hissyfilter?{hissyfilter:+draft.hissyfilter}:{})}}});
+      await api('/api/scenes/'+scene.id+'/generate',{method:'POST',body:{}});
+      toast('Song edit queued. The new version will appear in Media.','ok');await refresh(true);
+    }finally{button.disabled=false;}
+  });
+  make.className='btn primary';content.appendChild(make);
+  return field;
+}
 let musicDraftContext=null;
 function useMagiaMusicBrief(brief){
  musicDraftContext=brief;closeTimelineMagia();setHubView('editor');setInspectorTab('generate');$('#genType').value='music';applyGenerationType();$('#musicPrompt').value=brief.prompt;$('#musicLyrics').value=brief.lyrics||'[Instrumental]';$('#musicVocal').value='instrumental';$('#musicPrompt').dispatchEvent(new Event('input',{bubbles:true}));$('#musicVocal').dispatchEvent(new Event('change',{bubbles:true}));$('#musicPrompt').focus();toast('Soundtrack draft ready to edit and generate','ok');
@@ -1708,6 +1769,7 @@ function renderMediaInsp(body, hint, id) {
   else{const video=document.createElement('video');video.src=mediaUrl(m);video.controls=true;video.muted=true;video.playsInline=true;if(m.thumb)video.poster=mediaPathUrl(m.thumb);preview.appendChild(video);}
   preview.dataset.src=mediaUrl(m);
   body.appendChild(preview);const generation=generationMetadataField(m);if(generation)body.appendChild(generation);
+  const songEdit=songEditField(m);if(songEdit)body.appendChild(songEdit);
   const actions=div('inspectorMediaActions');const reveal=document.createElement('button');reveal.className='btn ghost';reveal.textContent=navigator.platform.toLowerCase().includes('mac')?'Reveal in Finder':'Show in explorer';reveal.addEventListener('click',()=>revealMediaFile(m));
   const db=document.createElement('button');db.className='btn ghost danger';db.textContent='Delete media';db.addEventListener('click',()=>deleteMedia(m));actions.appendChild(reveal);actions.appendChild(db);body.appendChild(actions);
   if(m.kind==='video'&&(m.source==='generated'||m.scene_id))body.appendChild(continuityStyleUpdateField(m.id));
@@ -1735,7 +1797,7 @@ function renderSceneInsp(body, hint, id) {
   if(sc.status==='error')body.appendChild(generationErrorField(sc));
   body.appendChild(inspectorNameField(sc.name,name=>api('/api/scenes/'+sc.id,{method:'PUT',body:{name}}).then(refresh).catch(e=>toast(e.message,'err'))));
   const sceneMedia=mediaById(sc.mediaId);if(sceneMedia)body.appendChild(revealMediaField(sceneMedia));
-  if(isMusic&&sceneMedia&&sceneMedia.kind==='audio'){const preview=div('inspectorMediaPreview');const audio=document.createElement('audio');audio.src=mediaUrl(sceneMedia);audio.controls=true;audio.preload='metadata';preview.dataset.src=mediaUrl(sceneMedia);preview.appendChild(audio);body.appendChild(preview);}
+  if(isMusic&&sceneMedia&&sceneMedia.kind==='audio'){const preview=div('inspectorMediaPreview');const audio=document.createElement('audio');audio.src=mediaUrl(sceneMedia);audio.controls=true;audio.preload='metadata';preview.dataset.src=mediaUrl(sceneMedia);preview.appendChild(audio);body.appendChild(preview);const songEdit=songEditField(sceneMedia);if(songEdit)body.appendChild(songEdit);}
 
   // Editable source plus immutable execution provenance.
   const pf = div('field scenePromptField'); pf.appendChild(inspectorFieldHeading('Source prompt',sc.prompt||''));
@@ -1853,7 +1915,7 @@ function renderClipInsp(body, hint, id) {
     const request=c.sceneId?api('/api/scenes/'+c.sceneId,{method:'PUT',body:{name}}):api('/api/media/'+m.id,{method:'PUT',body:{name}});
     request.then(refresh).catch(e=>toast(e.message,'err'));
   }));
-  if(m){identityFields.push(revealMediaField(m));const generation=generationMetadataField(m);if(generation)identityFields.push(generation);}
+  if(m){identityFields.push(revealMediaField(m));const generation=generationMetadataField(m);if(generation)identityFields.push(generation);const songEdit=songEditField(m,c);if(songEdit)identityFields.push(songEdit);}
   const definitions=[
     ['captions','Captions','<svg viewBox="0 0 24 24"><path d="M4 5h16M12 5v15M7 20h10"/></svg>'],
     ['clip','Clip','<svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM9 4v16M15 4v16M5 9h4M15 9h4M5 15h4M15 15h4"/></svg>'],
@@ -2936,12 +2998,25 @@ function syncMusicModelCard(){bindMusicComposer();const runtime=musicRuntime(),e
   entry.available=musicReady();
   const ace=runtime?.model?.includes('ACE');
   $('#musicLora')?.closest('.field')?.toggleAttribute('hidden',!!ace);
-  $('#musicAbc')?.closest('details')?.toggleAttribute('hidden',!!ace);
-  for(const id of ['musicLora','musicAbc']){const input=$('#'+id);if(input){input.disabled=!!ace;}}
+  const lora=$('#musicLora');if(lora)lora.disabled=!!ace;
+  syncAceComposer(!!ace);
   if($('#musicDurationRow'))$('#musicDurationRow').hidden=!ace;
   entry.name=runtime?.model?.includes('ACE')?'ACE Music V1 Flash':'YuE 2';
-  entry.detail=runtime?(runtime.ready?('Song composer · '+(runtime.device||'local runtime')+' · description, lyrics, plan, score, seed'):('Not ready · '+(((runtime.missing||[]).join(' · '))||'no runtime selected'))):'Music generation · runtime not detected';
+  entry.detail=runtime?(runtime.ready?('Song composer · '+(runtime.device||'local runtime')+' · description, lyrics, '+(ace?'tempo, key, time signature, score, seed':'plan, score, seed')):('Not ready · '+(((runtime.missing||[]).join(' · '))||'no runtime selected'))):'Music generation · runtime not detected';
   entry.note=runtime&&!runtime.ready?'Install YuE 2 in Models':'';}
+function openModelAddons(){pendingModelTab='addons';setHubView('settings');}
+function syncAceComposer(ace){
+  const status=engine?.ace_music||{},outdated=ace&&!!status.outdated,filter=$('#musicHissyfilter'),abc=$('#musicAbc'),help=$('#musicAbcHelp'),note=$('#musicAceNote');
+  $$('[data-ace-control]').forEach(field=>{field.hidden=!ace;$$('input,select',field).forEach(input=>{input.disabled=outdated;});});
+  if(filter)filter.disabled=!status.encoder||outdated;
+  if(abc){abc.disabled=outdated;abc.placeholder=ace?'X:1\nM:4/4\nL:1/8\nQ:1/4=100\nK:C\nC2 E2 G2 c2 |':'Paste a complete native YuE two-voice ABC score';}
+  if(help)help.textContent=ace?'The song follows this score. It needs a K: line and at least one bar of notes.':"A supplied score replaces YuE's symbolic planning and requires Full or Melody. Use a score exported by YuE and validate edits with its ABC tools.";
+  if(!note)return;
+  const key=outdated?'outdated':ace&&!status.encoder?'encoder':'';note.hidden=!key;
+  if(note.dataset.state===key)return;note.dataset.state=key;note.replaceChildren();if(!key)return;
+  const text=document.createElement('small');text.textContent=key==='outdated'?'Update ACE Music to choose tempo, key, time signature or a score. Open Models and select Check for updates.':'The Hissyfilter and editing of imported songs need the ACE Music audio encoder.';
+  note.append(text,toolButton(key==='outdated'?'Open Models':'Get the audio encoder',()=>key==='outdated'?setHubView('settings'):openModelAddons()));
+}
 function fastVideoConflict(){
   if(!engine||engine.h3_backend!=='fastvideo'||$('#genType').value!=='video')return '';
   if(sourceSelection)return 'FastVideo can’t use an opening frame.';
@@ -3107,10 +3182,9 @@ function applyGenerationType() {
   else if(isMusic){notice.innerHTML=musicNoticeMarkup();const jump=$('#musicGoSettings');if(jump)jump.addEventListener('click',()=>setHubView('settings'));bindMusicComposer();compileMusicPreview(true);}
 }
 
-/* YuE 2 composer. The fields here mirror the request schema and nothing else: style
-   description, lyrics, planning mode, optional ABC score, seed. Length, tempo, key,
-   reference audio and negative prompts are absent because YuE 2 has no argument for
-   them - the compile sheet says where anything written for them actually goes. */
+/* Music composer. The fields here mirror the request schema and nothing else: style
+   description, lyrics, planning mode, optional ABC score, seed. Length, tempo, key and
+   time signature show only for ACE Music, because YuE 2 has no argument for them - the compile sheet says where anything written for them actually goes. */
 let musicSkillId='',musicSkillCustomization='',musicCompileTimer=null,musicCompileFingerprint='',musicCompileRequest=0,musicBound=false,musicLoras=[];
 function musicRuntime(){return (engine&&engine.music)||null;}
 function musicReady(){const runtime=musicRuntime();return !!(runtime&&runtime.ready);}
@@ -3131,12 +3205,18 @@ function syncMusicPlanAvailability(){
   const plan=$('#musicPlan'),vocal=$('#musicVocal');if(!plan||!vocal)return;
   const instrumental=vocal.value==='instrumental',hasScore=!!(($('#musicAbc')||{}).value||'').trim();
   if(instrumental&&!hasScore)plan.value='off';else if(instrumental&&hasScore&&plan.value==='off')plan.value='full';}
+function aceControlParams(){
+  if(!musicRuntime()?.model?.includes('ACE')||engine?.ace_music?.outdated)return {};
+  const out={};
+  for(const [name,id] of [['bpm','musicBpm'],['keyscale','musicKey'],['timesignature','musicTime'],['hissyfilter','musicHissyfilter']]){const input=$('#'+id);if(input&&!input.disabled&&input.value!=='')out[name]=input.type==='number'?Number(input.value):input.value;}
+  return out;
+}
 function musicComposerParams(){const plan=$('#musicPlan'),vocal=$('#musicVocal');
-  return {duration_seconds:musicRuntime()?.model?.includes('ACE')?(Number($('#musicDuration')?.value)||30):undefined,music_model:musicRuntime()?.model?.includes('ACE')?'ace-music':'yue2',plan_mode:plan?plan.value:'full',lyrics:$('#musicLyrics')?$('#musicLyrics').value:'',
-    abc:musicRuntime()?.model?.includes('ACE')?'':($('#musicAbc')?$('#musicAbc').value:''),instrumental:!!(vocal&&vocal.value==='instrumental'),
+  return {...aceControlParams(),duration_seconds:musicRuntime()?.model?.includes('ACE')?(Number($('#musicDuration')?.value)||30):undefined,music_model:musicRuntime()?.model?.includes('ACE')?'ace-music':'yue2',plan_mode:plan?plan.value:'full',lyrics:$('#musicLyrics')?$('#musicLyrics').value:'',
+    abc:$('#musicAbc')&&!$('#musicAbc').disabled?$('#musicAbc').value:'',instrumental:!!(vocal&&vocal.value==='instrumental'),
     seed:Number($('#musicSeed')?$('#musicSeed').value:0)||0,lora_id:musicRuntime()?.model?.includes('ACE')?'':($('#musicLora')?$('#musicLora').value:'')};}
 function resetMusicComposer(){musicDraftContext=null;if($('#musicPrompt'))$('#musicPrompt').value='';if($('#musicLyrics'))$('#musicLyrics').value='';
-  if($('#musicAbc'))$('#musicAbc').value='';if($('#musicPlan'))$('#musicPlan').value='full';if($('#musicVocal'))$('#musicVocal').value='lead';if($('#musicLora'))$('#musicLora').value='';
+  for(const id of ['musicAbc','musicBpm','musicKey','musicTime'])if($('#'+id))$('#'+id).value='';if($('#musicHissyfilter'))$('#musicHissyfilter').value=0;if($('#musicPlan'))$('#musicPlan').value='full';if($('#musicVocal'))$('#musicVocal').value='lead';if($('#musicLora'))$('#musicLora').value='';
   if($('#musicSeed'))$('#musicSeed').value=Math.floor(Math.random()*1e9);musicSkillId='';musicSkillCustomization='';musicCompileFingerprint='';musicCompileRequest++;
   if(musicCompileTimer)clearTimeout(musicCompileTimer);if($('#musicCompile'))$('#musicCompile').innerHTML='';
   if($('#musicLyricsRefineBtn'))$('#musicLyricsRefineBtn').textContent='✦ Write with model';renderMusicSkills();syncMusicPlanAvailability();}
@@ -3170,7 +3250,7 @@ async function compileMusicPreview(force){const box=$('#musicCompile');if(!box||
   if(musicCompileTimer)clearTimeout(musicCompileTimer);
   if(force){run();return;} musicCompileTimer=setTimeout(run,650);}
 function bindMusicComposer(){syncMusicPlanAvailability();refreshMusicLoras();if(musicBound)return;musicBound=true;
-  ['#musicPrompt','#musicLyrics','#musicAbc','#musicPlan','#musicVocal','#musicSeed','#musicLora','#musicDuration'].forEach(sel=>{const el=$(sel);if(el)el.addEventListener('input',()=>{if(sel==='#musicPrompt'&&musicRuntime()?.model?.includes('ACE')){
+  ['#musicPrompt','#musicLyrics','#musicAbc','#musicPlan','#musicVocal','#musicSeed','#musicLora','#musicDuration','#musicBpm','#musicKey','#musicTime','#musicHissyfilter'].forEach(sel=>{const el=$(sel);if(el)el.addEventListener('input',()=>{if(sel==='#musicPrompt'&&musicRuntime()?.model?.includes('ACE')){
     const match=el.value.match(/\b(\d+(?:[.,]\d+)?)\s*(minutos?|minutes?|mins?|segundos?|seconds?|secs?)\b/i);
     if(match)$('#musicDuration').value=Math.max(1,Math.min(600,Number(match[1].replace(',','.'))*(match[2].toLowerCase().startsWith('min')?60:1)));
   }
@@ -4589,10 +4669,10 @@ function setHubView(view) {
   if (view === 'settings') renderSettings();
 }
 
-function modelSettingsFingerprint(value){const installs=value.model_installs||{};return JSON.stringify([(value.fastvideo||{}).ready,value.h3_backend,value.image_model,value.h3_image?.ready,(value.qwen_image||{}).ready,value.h3_bin_ok,value.fl2va,value.ref2va,value.formatter,value.ffmpeg,Object.entries(installs).sort(([a],[b])=>a.localeCompare(b)).map(([id,job])=>[id,job?.status||''])]);}
+function modelSettingsFingerprint(value){const installs=value.model_installs||{};return JSON.stringify([(value.fastvideo||{}).ready,value.h3_backend,value.image_model,value.h3_image?.ready,(value.qwen_image||{}).ready,value.ace_music?.ready,value.ace_music?.version,value.ace_music?.encoder,value.h3_bin_ok,value.fl2va,value.ref2va,value.formatter,value.ffmpeg,Object.entries(installs).sort(([a],[b])=>a.localeCompare(b)).map(([id,job])=>[id,job?.status||''])]);}
 function updateModelInstallProgress(){
   const installs=engine.model_installs||{};
-  for(const [component,verb] of [['h3','Downloading'],['h3mlx','Installing'],['fastvideo','Installing'],['formatter','Installing'],['runtime','Installing'],['yue','Installing'],['qwen-image','Installing'],['h3-image','Installing'],['huashu-motion','Installing']]){
+  for(const [component,verb] of [['h3','Downloading'],['h3mlx','Installing'],['fastvideo','Installing'],['formatter','Installing'],['runtime','Installing'],['yue','Installing'],['qwen-image','Installing'],['h3-image','Installing'],['ace-music','Installing'],['ace-music-encoder','Installing'],['huashu-motion','Installing']]){
     const job=installs[component]||{};
     if(job.status!=='running')continue;
     const label=verb+'…'+(Number.isFinite(job.progress)?' '+job.progress+'%':'');
@@ -4618,6 +4698,10 @@ function openModelLicense(item){
   if(item.id==='ace-music'){
     $('#modelLicenseSubtitle').textContent='Review the ACE Music community license.';
     $('#modelLicenseBody').innerHTML='<div class="licenseReview"><p>ACE Music code is Apache-2.0. Model weights use the ACE Music V1 Flash Community License.</p><a class="btn ghost" href="https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE" target="_blank" rel="noopener">Read the model license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the model license.</span></label></div>';
+  }
+  if(item.id==='ace-music-encoder'){
+    $('#modelLicenseSubtitle').textContent='Review the ACE Music community license.';
+    $('#modelLicenseBody').innerHTML='<div class="licenseReview"><p>Downloads about 450 MB: the audio encoder and tokenizer that let ACE Music edit songs it did not make, and the Hissyfilter. The files use the ACE Music V1 Flash Community License, and their authors offer them for research, learning and personal use only.</p><a class="btn ghost" href="https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE" target="_blank" rel="noopener">Read the model license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the model license.</span></label></div>';
   }
   if(item.id==='h3-image'){
     $('#modelLicenseSubtitle').textContent='Review the MiniMax H3 Image Community License.';
@@ -4715,6 +4799,8 @@ async function renderSettings() {
   const installState=(job,ready,verb)=>job.status==='running'?{label:'',button:verb+'…',disabled:true,kind:'running'}:ready?{label:'',button:'Installed',disabled:true,kind:'ready'}:job.status==='error'?{label:'Failed',button:'Try again',disabled:false,kind:'error'}:{label:'',button:'Download',disabled:false,kind:'idle'};
   const hs=installState(hi,!!(e.h3_bin_ok&&e.fl2va&&e.ref2va),'Downloading'),fs=installState(fi,!!e.formatter,'Installing'),rs=installState(ri,!!e.ffmpeg,'Installing');
   const installError=job=>job.status==='error'&&job.message?'<small class="modelInstallError" title="'+esc(job.message)+'">'+esc(job.message.trim().split(/\n/).pop())+'</small>':'';
+  const encoderJob=(e.model_installs||{})['ace-music-encoder']||{},ace=e.ace_music||{};
+  const encoderInstall=!ace.ready?'':'<div class="modelInstallRow'+(ace.encoder?' ready':'')+'"><span><b>ACE Music audio encoder</b><small>'+(ace.outdated&&!ace.encoder?'Check for updates on ACE Music first':'Edits imported songs and adds the Hissyfilter · 450 MB')+'</small>'+installError(encoderJob)+'</span>'+(ace.encoder?'<strong>Installed</strong>':'<button class="btn ghost modelInstall" data-install-component="ace-music-encoder" '+(ace.outdated||encoderJob.status==='running'?'disabled':'')+'>'+(encoderJob.status==='running'?'Installing…':'Install')+'</button>')+'</div>';
   const formatterInstall=fs.kind==='ready'?'':'<div class="modelInstallRow '+fs.kind+'"><span><b>Prompt refinement</b><small>Qwen2.5 7B · 4.7 GB</small>'+installError(fi)+'</span><strong>'+fs.label+'</strong><button class="btn ghost modelInstall" data-install-model="formatter" '+(fs.disabled?'disabled':'')+'>'+fs.button+'</button></div>';
   const runtimeInstall=rs.kind==='ready'?'':'<div class="modelInstallRow '+rs.kind+'"><span><b>Generation tools</b><small>FFmpeg</small>'+installError(ri)+'</span><strong>'+rs.label+'</strong><button class="btn ghost modelInstall" data-install-model="runtime" '+(rs.disabled?'disabled':'')+'>'+rs.button+'</button></div>';
   const music=management.music||{},musicSelection=music.selection||{},musicJob=(e.model_installs||{}).yue||{};
@@ -4732,7 +4818,7 @@ async function renderSettings() {
   const availableItems=(management.catalog||[]).filter(item=>item.compatible);
   const available=groupModels(availableItems, item=>item.media, item=>{const job=(e.model_installs||{})[item.install_component]||{},running=job.status==='running',failed=job.status==='error',progress=Number.isFinite(job.progress)?' '+job.progress+'%':'';return '<div class="backendCard"><div class="backendTitle"><b>'+esc(modelDisplayName(item))+'</b></div><p>'+esc(item.summary)+'</p><small>'+esc(item.disk_gb+' GB disk')+'</small>'+(failed?'<small class="modelInstallError">'+esc(job.message||'Installation failed')+'</small>':'')+'<div class="backendActions">'+(item.installed?'<span>Installed</span>':item.requirements_met?'<button class="btn ghost" data-install-backend="'+esc(item.id)+'" data-install-component="'+esc(item.install_component)+'" '+(running?'disabled':'')+'>'+(running?'Downloading…'+progress:'Install')+'</button>':'<span>Unavailable on this computer</span>')+'</div></div>';},'backendGrid')||'<div class="modelUnavailable"><b>No local generation models are available for this computer.</b></div>';
   const legacyLoras=(management.loras||[]).map(item=>'<div class="loraRow" data-lora="'+esc(item.id)+'"><span><b>'+esc(item.name)+'</b><small>YuE 2 adapter · available in the music composer</small></span><button class="btn ghost danger" data-remove-lora>Remove file</button></div>').join('');
-    body.innerHTML = magiaAgentSettingsHtml() + '<article class="settingsCard modelSettings"><div class="settingsCardHead"><div><h2>Models</h2><small>Manage generation and refinement models.</small></div></div><div class="modelManagerTabs" role="tablist"><button class="on" data-model-tab="installed">Installed</button><button data-model-tab="available">Available</button><button data-model-tab="addons">Add-ons</button><button data-model-tab="skills">Skills</button></div><section class="modelManagerPane on" data-model-pane="installed">'+installed+'<details class="modelConnect"><summary>Connect an existing model</summary><section class="modelSelection"><div class="modelSelectionHead"><span>Models already downloaded outside OpenMagia</span><button class="btn ghost" id="detectModels">Scan</button></div><div class="modelSelectionFields"><label><select id="detectedModelSelect" class="txt" aria-label="Installed model" disabled><option>Scanning…</option></select></label><label><select id="detectedModelRole" class="txt" aria-label="Model role" disabled><option>Role</option></select></label><button class="btn primary" id="useSelectedModel" disabled>Use</button></div><div id="detectedModelMeta" class="modelSelectionMeta"></div></section></details></section><section class="modelManagerPane" data-model-pane="available">'+available+'</section><section class="modelManagerPane" data-model-pane="addons"><div class="modelInstallOptions">'+formatterInstall+runtimeInstall+'<div class="modelInstallRow"><span><b>Local speech recognition</b><small>Whisper base · '+(speechStatus.installed?'Runtime installed; model downloads on first transcription':'Install from a clip’s Subtitles panel')+'</small></span></div>'+ '</div><div class="loraHead"><div><b>YuE 2 adapters</b><small>Add and select an adapter directly from the music composer. H3 adapters remain unavailable.</small></div></div>'+(legacyLoras?'<div class="loraList">'+legacyLoras+'</div>':'')+'</section><section class="modelManagerPane" data-model-pane="skills">'+engineSkillRows(engineSkills,e.model_installs||{})+'</section></article>' +
+    body.innerHTML = magiaAgentSettingsHtml() + '<article class="settingsCard modelSettings"><div class="settingsCardHead"><div><h2>Models</h2><small>Manage generation and refinement models.</small></div></div><div class="modelManagerTabs" role="tablist"><button class="on" data-model-tab="installed">Installed</button><button data-model-tab="available">Available</button><button data-model-tab="addons">Add-ons</button><button data-model-tab="skills">Skills</button></div><section class="modelManagerPane on" data-model-pane="installed">'+installed+'<details class="modelConnect"><summary>Connect an existing model</summary><section class="modelSelection"><div class="modelSelectionHead"><span>Models already downloaded outside OpenMagia</span><button class="btn ghost" id="detectModels">Scan</button></div><div class="modelSelectionFields"><label><select id="detectedModelSelect" class="txt" aria-label="Installed model" disabled><option>Scanning…</option></select></label><label><select id="detectedModelRole" class="txt" aria-label="Model role" disabled><option>Role</option></select></label><button class="btn primary" id="useSelectedModel" disabled>Use</button></div><div id="detectedModelMeta" class="modelSelectionMeta"></div></section></details></section><section class="modelManagerPane" data-model-pane="available">'+available+'</section><section class="modelManagerPane" data-model-pane="addons"><div class="modelInstallOptions">'+formatterInstall+runtimeInstall+encoderInstall+'<div class="modelInstallRow"><span><b>Local speech recognition</b><small>Whisper base · '+(speechStatus.installed?'Runtime installed; model downloads on first transcription':'Install from a clip’s Subtitles panel')+'</small></span></div>'+ '</div><div class="loraHead"><div><b>YuE 2 adapters</b><small>Add and select an adapter directly from the music composer. H3 adapters remain unavailable.</small></div></div>'+(legacyLoras?'<div class="loraList">'+legacyLoras+'</div>':'')+'</section><section class="modelManagerPane" data-model-pane="skills">'+engineSkillRows(engineSkills,e.model_installs||{})+'</section></article>' +
     '<article class="settingsCard aboutCard"><h2>About OpenMagia</h2><p>OpenMagia is a local-first visual workspace for composing, generating, and editing AI video.</p><div class="appVersionRow"><b>Version</b><span>'+esc(versionLabel)+'</span></div><div><b>Source code</b><a href="https://github.com/davidaircloud/OpenMagia" target="_blank" rel="noopener">GitHub repository ↗</a></div><div><b>License</b><span>AGPL-3.0-only</span></div><small>OpenMagia is free software under the GNU Affero General Public License v3.0 only and comes without warranty.</small></article>'+
     '<article class="settingsCard noticesCard"><h2>Models and open-source notices</h2><div><b>MiniMax H3</b><span>© 2026 MiniMax · Community License</span></div><div><b>Qwen2.5 7B Instruct</b><span>Apache License 2.0</span></div><div><b>YuE 2 runtime</b><span>m-a-p · Apache License 2.0</span></div><div><b>YuE 2 model weights</b><span>m-a-p · CC BY-NC 4.0</span></div><div><b>h3.c</b><span>© 2026 Salvatore Sanfilippo · MIT</span></div><div><b>Qwen Image</b><span>Qwen Research License · noncommercial evaluation</span></div><div><b>FastVideo / FastH3</b><span>Apache-2.0 code · MiniMax H3 Community License weights · optional MLX backend</span></div><div><b>H3MLX</b><span>RobZombAI · MIT · experimental optional backend</span></div><div><b>ffmpeg-skill</b><span><a href="https://github.com/kajisho5/ffmpeg-skill/tree/v0.12.0" target="_blank" rel="noopener">v0.12.0</a> · © 2026 kajisho5 · MIT · workflow inspiration</span></div><div><b>ccv Metal kernels</b><span>© 2010 Liu Liu · BSD-3-Clause</span></div><div><b>llama.cpp / ggml</b><span>© 2023–2026 ggml authors · MIT</span></div><div><b>FFmpeg</b><span>LGPL 2.1+ / optional GPL components</span></div>'+(engineSkills.notices||[]).map(row=>'<div><b>'+esc(row.name)+'</b><span>'+esc(row.text)+'</span></div>').join('')+'<small>OpenMagia adapts ffmpeg-skill’s typed plan-before-render and verification ideas to its own non-destructive timeline model; no ffmpeg-skill source is bundled. Huashu Motion and the parts it carries (GSAP, three.js, fonts, music) are downloaded only when you install that engine skill; OpenMagia does not ship them. Full terms remain with the linked projects and model sources.</small></article>';
   const appearance=document.createElement('article');appearance.className='settingsCard appearanceSettings';appearance.innerHTML='<h2>Appearance</h2><label for=appearanceTheme>Theme</label><select id=appearanceTheme class=txt><option value=dark>Dark</option><option value=light>Light</option><option value=studio>Studio</option></select>';body.prepend(appearance);const theme=appearance.querySelector('select');theme.value=document.documentElement.dataset.theme;theme.addEventListener('change',()=>{document.documentElement.dataset.theme=theme.value;localStorage.setItem('openmagiaTheme',theme.value);});
@@ -4756,6 +4842,7 @@ async function renderSettings() {
   $$('.loraRow',body).forEach(row=>{const id=row.dataset.lora;$('[data-remove-lora]',row).addEventListener('click',async()=>{if(!confirm('Remove this inactive LoRA file from OpenMagia?'))return;try{await api('/api/models/loras/'+id,{method:'DELETE'});toast('LoRA file removed','ok');renderSettings();}catch(error){toast(error.message,'err');}});});
   $$('[data-install-model]',body).forEach(button=>button.addEventListener('click',async()=>{const component=button.dataset.installModel;button.disabled=true;try{await api('/api/models/install',{method:'POST',body:{component,accepted_license:true}});toast('Installation started. Keep Settings open to monitor it.','ok');await refresh();renderSettings();}catch(err){button.disabled=false;toast(err.message,'err');}}));
   const scan=async()=>{const modelSelect=$('#detectedModelSelect'),roleSelect=$('#detectedModelRole'),useButton=$('#useSelectedModel'),meta=$('#detectedModelMeta');if(!modelSelect||!roleSelect||!useButton||!meta)return;modelSelect.disabled=true;roleSelect.disabled=true;useButton.disabled=true;modelSelect.innerHTML='<option>Scanning local models…</option>';meta.textContent='Looking through OpenMagia, LM Studio, MLX-LM, and known local caches…';try{const result=await api('/api/models/discover'),sources=result.sources||[];if(!sources.length){modelSelect.innerHTML='<option>No compatible models found</option>';meta.textContent='Start LM Studio or MLX-LM, or install an OpenMagia default below.';return;}const initial=Math.max(0,sources.findIndex(source=>source.active));modelSelect.innerHTML=sources.map((source,index)=>'<option value="'+index+'" '+(index===initial?'selected':'')+'>'+esc(source.name)+' · '+esc(source.provider)+'</option>').join('');modelSelect.disabled=false;const syncSelection=()=>{const source=sources[+modelSelect.value]||sources[0],roles=source.roles||[];roleSelect.innerHTML=roles.map(role=>'<option value="'+esc(role.id)+'" '+((source.active_role||roles[0]?.id)===role.id?'selected':'')+'>'+esc(role.label)+'</option>').join('')||'<option value="">Compatible role</option>';roleSelect.disabled=!roles.length;const location=source.path||source.endpoint||'';meta.innerHTML='<b>'+esc(source.kind==='h3'?'H3 video engine':source.kind==='formatter_file'?'GGUF refinement model':'Local model server')+'</b><span title="'+esc(location)+'">'+esc(location)+'</span>';const active=!!source.active&&(!source.active_role||source.active_role===roleSelect.value);useButton.disabled=active||!roles.length;useButton.textContent=active?'In use':'Use model';};modelSelect.addEventListener('change',syncSelection);roleSelect.addEventListener('change',syncSelection);useButton.addEventListener('click',async()=>{const source=sources[+modelSelect.value]||sources[0],role=roleSelect.value||'';useButton.disabled=true;try{await api('/api/models/select',{method:'POST',body:{kind:source.kind,path:source.path,endpoint:source.endpoint,model_id:source.id,role}});toast('Using '+source.name+' for '+((source.roles||[]).find(item=>item.id===role)?.label||'OpenMagia'),'ok');await refresh();renderSettings();}catch(error){useButton.disabled=false;toast(error.message,'err');}});syncSelection();}catch(error){modelSelect.innerHTML='<option>Scan unavailable</option>';meta.textContent=error.message;}};
+  $('[data-install-component="ace-music-encoder"]',body)?.addEventListener('click',()=>openModelLicense({id:'ace-music-encoder',name:'ACE Music audio encoder',media:'music'}));
   const musicInstallButton=$('#musicInstallBtn',body);
   if(musicInstallButton)musicInstallButton.addEventListener('click',async()=>{try{await api('/api/models/install',{method:'POST',body:{component:'yue',accepted_license:true}});toast('YuE 2 installation started. Keep Settings open to monitor it.','ok');await refresh();renderSettings();}catch(error){toast(error.message,'err');}});
   const musicCheckButton=$('#musicCheck',body);
