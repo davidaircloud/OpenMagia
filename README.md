@@ -228,8 +228,17 @@ for native-resolution samples, matched prompts and seeds, and render times.
 
 On Apple Silicon, install ACE Music V1 Flash in Settings → Models → Available,
 then choose Use in the Music group. Generate instrumental music or songs with
-lyrics, a seed and a target duration of up to 600 seconds. YuE adapters and supplied
-ABC scores are disabled for this backend. OpenMagia pins ACE Music release v0.4.0;
+lyrics, a seed and a target duration of up to 600 seconds. Tempo, key, time signature
+and a supplied ABC score are optional. YuE adapters are disabled for this backend.
+
+Select a finished song and open Edit song in the inspector to replace, insert or
+remove a section, extend the ending, rewrite from a point or render the audio again.
+Each edit makes a new version in Media; the original and the timeline stay as they are.
+The optional ACE Music audio encoder (Settings → Models → Add-ons, about 450 MB) lets
+you edit imported songs and adds the Hissyfilter. Agents get the same options through
+the `propose_generation` and `propose_song_edit` MCP tools.
+
+OpenMagia pins ACE Music release v0.4.1;
 an older install keeps working and Check for updates in Settings → Models upgrades it
 (the new release downloads its own model files). Weights live in addons/ace-music; the
 upstream installer manages its Python runtime in the user application support folder.

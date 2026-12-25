@@ -172,8 +172,8 @@
 
       <!-- Music scene. YuE 2 is a song composer, not a clip renderer: it takes the
            style description, the words, how to plan them, an optional score and a
-           seed. There is deliberately no length, tempo, key, reference-audio or
-           negative-prompt field here, because the model has no such argument. -->
+           seed. Length, tempo, key and time signature belong to ACE Music and show
+           only while it is the active model, because YuE 2 has no such argument. -->
       <div id="musicGenerationControls" hidden>
         <section class="h3Composer musicPromptCard">
           <label class="composerPromptLabel" for="musicPrompt"><span>Prompt</span></label>
@@ -191,13 +191,17 @@
             <div class="field"><label>Voice <span class="info" tabindex="0" role="img" aria-label="About the vocal" data-tooltip="Lead vocal uses the lyrics. No lead vocal requests an instrumental arrangement.">i</span></label>
               <select class="txt" id="musicVocal"><option value="lead" selected>Lead vocal</option><option value="instrumental">No lead vocal</option></select></div>
             <div class="field" id="musicDurationRow" hidden><label for="musicDuration">Duration (seconds)</label><input class="txt" id="musicDuration" type="number" min="1" max="600" value="30"></div>
+            <div class="field" data-ace-control hidden><label for="musicBpm">Tempo (BPM) <span class="info" tabindex="0" role="img" aria-label="About tempo" data-tooltip="Beats per minute, from 20 to 300. Leave empty to let the model choose from your description.">i</span></label><input class="txt" id="musicBpm" type="number" min="20" max="300" step="1" placeholder="Auto"></div>
+            <div class="field" data-ace-control hidden><label for="musicKey">Key</label><select class="txt" id="musicKey"><option value="">Auto</option><option value="C major">C major</option><option value="C minor">C minor</option><option value="C# major">C# major</option><option value="C# minor">C# minor</option><option value="Db major">Db major</option><option value="Db minor">Db minor</option><option value="D major">D major</option><option value="D minor">D minor</option><option value="D# major">D# major</option><option value="D# minor">D# minor</option><option value="Eb major">Eb major</option><option value="Eb minor">Eb minor</option><option value="E major">E major</option><option value="E minor">E minor</option><option value="F major">F major</option><option value="F minor">F minor</option><option value="F# major">F# major</option><option value="F# minor">F# minor</option><option value="Gb major">Gb major</option><option value="Gb minor">Gb minor</option><option value="G major">G major</option><option value="G minor">G minor</option><option value="G# major">G# major</option><option value="G# minor">G# minor</option><option value="Ab major">Ab major</option><option value="Ab minor">Ab minor</option><option value="A major">A major</option><option value="A minor">A minor</option><option value="A# major">A# major</option><option value="A# minor">A# minor</option><option value="Bb major">Bb major</option><option value="Bb minor">Bb minor</option><option value="B major">B major</option><option value="B minor">B minor</option></select></div>
+            <div class="field" data-ace-control hidden><label for="musicTime">Time signature</label><select class="txt" id="musicTime"><option value="">Auto</option><option value="2/4">2/4</option><option value="3/4">3/4</option><option value="4/4">4/4</option><option value="5/4">5/4</option><option value="6/8">6/8</option><option value="12/8">12/8</option></select></div>
             <div class="field"><label>Seed <span class="info" tabindex="0" role="img" aria-label="About the seed" data-tooltip="Same description, lyrics and seed reproduce the same take. New seed, new arrangement.">i</span></label>
 <div class="slider-row"><input class="txt" type="number" id="musicSeed" value="4242" min="0" step="1" inputmode="numeric"><button id="musicRandom" class="btn ghost sm" title="New seed, same song">Random</button></div></div>
           </div>
           <details class="musicAdvanced"><summary>Advanced</summary><div class="fld musicAbcField"><span>ABC score <em>Optional complete score</em></span>
             <textarea class="txt" id="musicAbc" rows="3" spellcheck="false" aria-label="ABC score" placeholder="Paste a complete native YuE two-voice ABC score"></textarea>
-            <small>A supplied score replaces YuE's symbolic planning and requires Full or Melody. Use a score exported by YuE and validate edits with its ABC tools.</small>
-          </div></details>
+            <small id="musicAbcHelp">A supplied score replaces YuE's symbolic planning and requires Full or Melody. Use a score exported by YuE and validate edits with its ABC tools.</small>
+          </div><div class="fld musicAbcField" data-ace-control hidden><span>Hissyfilter <span class="info" tabindex="0" role="img" aria-label="About the Hissyfilter" data-tooltip="Reduces hiss in the finished audio. 0 is off, 1 is full strength. Needs the ACE Music audio encoder.">i</span></span><input class="txt" id="musicHissyfilter" aria-label="Hissyfilter strength" type="number" min="0" max="1" step="0.05" value="0"></div></details>
+          <div class="fld musicAbcField" id="musicAceNote" hidden></div>
           <div id="musicCompile" class="musicCompile" aria-live="polite"></div>
           <div class="composerBar"><button id="musicSkillBtn" class="composerTool">✣ Skills</button><button id="musicClearBtn" class="composerTool">Clear lyrics</button></div>
         </section>

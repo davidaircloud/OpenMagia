@@ -176,7 +176,8 @@ MODEL_BACKENDS = [
      "media":"video", "role":"video_generation"},
     {"id":"ace-music", "name":ace_music.NAME, "provider":"ACE Music", "platforms":["darwin-arm64"],
      "memory_min":16, "disk_gb":16, "stability":"experimental", "install_component":"ace-music",
-     "media":"music", "role":"music_generation", "supports":["lyrics","instrumental","seed"],
+     "media":"music", "role":"music_generation",
+     "supports":["lyrics","instrumental","seed","tempo","key","time-signature","abc-score","song-editing"],
      "summary":"Local 48 kHz stereo songs from a prompt and optional lyrics.",
      "source":"https://huggingface.co/ACE-Music/ACE-Music-V1-Flash"},
     {"id":"yue2", "name":"YuE 2 · music", "provider":"m-a-p", "platforms":["darwin-arm64","darwin","linux","win32"],
@@ -1765,6 +1766,15 @@ def install_model_component(component, update=False):
         except Exception as exc:
             model_installs[component] = {"status": "error", "message": str(exc)}
         return
+    if component == "ace-music-encoder":
+        try:
+            if active_job or queue:
+                raise ValueError("Wait for generation to finish before installing the audio encoder.")
+            ace_music.install_encoder(lambda message: model_installs.update({component: {"status": "running", "message": message}}))
+            model_installs[component] = {"status": "ready", "message": "Audio encoder installed"}
+        except Exception as exc:
+            model_installs[component] = {"status": "error", "message": str(exc)}
+        return
     if component == "fastvideo":
         try:
             if active_job or queue:
@@ -3219,6 +3229,27 @@ def make_magia_storyboard(payload, project, use_model=True):
             "scene_seconds": [round(value / FPS, 3) for value in durations]}
 
 
+def prepare_song_edit(project, params, prompt="", name=""):
+    """Fill a song edit from its source song. Returns the edit's params, prompt and name."""
+    edit = ace_music.song_edit(params["song_edit"])
+    source = next((m for m in project.get("media", []) if m.get("id") == edit["media_id"]), None)
+    if source is None:
+        raise ValueError("The song to edit is no longer in Media.")
+    generation = source.get("generation") or {}
+    old = generation.get("params") or {}
+    prompt = edit.get("description") or str(prompt or "").strip() or str(generation.get("prompt") or "")
+    if prompt and edit["action"] not in ("remove", "rerender"):
+        edit["description"] = prompt
+    params = {"instrumental": bool(old.get("instrumental")), "plan_mode": "off", **params,
+              "music_model": "ace-music", "lyrics": edit.get("lyrics") or old.get("lyrics") or "",
+              "duration_seconds": source.get("duration") or 30, "song_edit": edit}
+    if edit.get("lyrics"):
+        params["instrumental"] = False
+    ace_music.check(params, source)
+    return (clamp_music_params(params), prompt,
+            name or str(source.get("name") or "Song") + " · " + ace_music.EDITS[edit["action"]])
+
+
 def next_music_name(project):
     used = {str(s.get("name") or "") for s in project.get("scenes", [])}
     index = len([s for s in project.get("scenes", []) if str(s.get("name") or "").startswith("Song ")]) + 1
@@ -3238,6 +3269,9 @@ def clamp_music_params(params):
     if chosen == "ace-music":
         out["music_model"] = chosen
         out["duration_seconds"] = max(1, min(600, float((params or {}).get("duration_seconds") or 30)))
+        out.update(ace_music.song_controls(params))
+        if params.get("song_edit"):
+            out["song_edit"] = ace_music.song_edit(params["song_edit"])
     mode = str((params or {}).get("plan_mode") or "full")
     out["plan_mode"] = mode if mode in yue_prompts.PLAN_MODES else "full"
     out["lyrics"] = str((params or {}).get("lyrics") or "")[:yue_prompts.MAX_LYRICS_CHARS]
@@ -5306,8 +5340,8 @@ def music_request_from_scene(scene):
     """
     params = scene.get("params") or {}
     if params.get("music_model", "yue2") == "ace-music":
-        if params.get("abc") or params.get("lora_id"):
-            raise ValueError("Clear the supplied score and YuE adapter to use ACE Music.")
+        if params.get("lora_id"):
+            raise ValueError("Clear the YuE adapter to use ACE Music.")
         return {"request": {"style": scene.get("prompt", ""), "lyrics": params.get("lyrics", ""),
                             "seed": params.get("seed", 42)}, "audit": {"warnings": [], "plan_mode": params.get("plan_mode", "off")}}
     skill_id = str(scene.get("prompt_skill_id") or "")
@@ -5476,12 +5510,17 @@ def run_music_job(scene_id, project):
             output.parent.mkdir(parents=True, exist_ok=True)
             if not ace_music.state()["ready"]:
                 raise ValueError("Install ACE Music in Settings first.")
-            if not ace_music.generate(scene, output,
+            edit = scene["params"].get("song_edit")
+            edited = next((m for m in project.get("media", []) if edit and m.get("id") == edit["media_id"]), None)
+            made = ace_music.generate(scene, output,
                     lambda: _music_scene_gone(project["slug"], scene_id),
-                    lambda phase: progress.update({scene_id: {"phase": phase, "engine": "ace-music"}})):
+                    lambda phase: progress.update({scene_id: {"phase": phase, "engine": "ace-music"}}),
+                    edited, abs_media(project, edited) if edited else None)
+            if not made:
                 return
             compiled = {"request": {}, "audit": {}}
         else:
+            edit = None
             compiled = music_request_from_scene(scene)
         attempts = max(1, int(os.environ.get("OPENMAGIA_MUSIC_ATTEMPTS", "3")))
         base_seed = int(compiled["request"].get("seed") or 42)
@@ -5543,10 +5582,16 @@ def run_music_job(scene_id, project):
                                          "sections": audit.get("sections"),
                                          "removed_lyric_lines": audit.get("lyric_lines_removed"),
                                          "warnings": audit.get("warnings")}}
+            if ace:
+                # The engine keeps each song's score and tokens; its ID is what later edits use.
+                m["ace_song_id"] = made["song"]
+                source = next((x for x in project["media"] if edit and x.get("id") == edit["media_id"]), None)
+                if source and made["source"]:
+                    source["ace_song_id"] = made["source"]
             m["status"] = "ready"
             seconds = float(result.get("seconds") or info.get("duration") or 0.0)
             track = next((t for t in project["tracks"] if t.get("kind") == "audio"), None)
-            if track is not None and seconds > 0 and not scene.get("production_candidate"):
+            if track is not None and seconds > 0 and not scene.get("production_candidate") and not edit:
                 start = timeline_end(project, track["id"])
                 clip = {"id": uuid.uuid4().hex[:10], "mediaId": m["id"], "start": start,
                         "in": 0.0, "out": seconds, "muted": False, "sceneId": scene_id}
@@ -6568,6 +6613,7 @@ class Handler(BaseHTTPRequestHandler):
                     "model_installs": dict(model_installs),
                     "can_undo": bool(undo_stacks.get(proj.get("slug"), [])),
                     "music": yue_music_state(),
+                    "ace_music": ace_music.state(),
                     "qwen_image": qwen_image.state(),
                     "h3_image": h3_image.state(),
                     "image_model": active_image_model(),
@@ -6722,11 +6768,11 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/models/install":
             b = self._body()
             component = str(b.get("component") or "")
-            if component not in ("h3", "h3mlx", "formatter", "runtime", "yue", "qwen-image", "fastvideo", "h3-image", "ace-music"):
+            if component not in ("h3", "h3mlx", "formatter", "runtime", "yue", "qwen-image", "fastvideo", "h3-image", "ace-music", "ace-music-encoder"):
                 return self._json({"error": "unknown model component"}, 400)
             if component in ("h3", "h3mlx", "fastvideo") and not b.get("accepted_license"):
                 return self._json({"error": "Accept the MiniMax H3 license before downloading."}, 400)
-            if component == "ace-music" and not b.get("accepted_license"):
+            if component in ("ace-music", "ace-music-encoder") and not b.get("accepted_license"):
                 return self._json({"error": "Review the ACE Music model license before installing."}, 400)
             if component == "h3-image" and not b.get("accepted_license"):
                 return self._json({"error":"Accept the MiniMax H3 Image license before downloading."}, 400)
@@ -7293,7 +7339,15 @@ class Handler(BaseHTTPRequestHandler):
             if generation_type == "image" and any(item.get("kind") == "audio_reference" for item in selected_refs):
                 return self._json({"error": "Audio references are supported for H3 video generation only. Remove the audio reference or switch to Video."}, 400)
             use_project_style = b.get("use_project_style", proj.get("style_enabled", True)) is not False
-            params = clamp_generation_params({**default_params(proj["canvas"]), **b.get("params", {}), "image_model": image_model}, generation_type)
+            try:
+                if generation_type == "music" and (b.get("params") or {}).get("song_edit"):
+                    params, b["prompt"], b["name"] = prepare_song_edit(proj, b["params"], b.get("prompt"), b.get("name"))
+                else:
+                    params = clamp_generation_params({**default_params(proj["canvas"]), **b.get("params", {}), "image_model": image_model}, generation_type)
+                    if params.get("music_model") == "ace-music":
+                        ace_music.check(params)
+            except ValueError as error:
+                return self._json({"error": str(error)}, 400)
             incoming_prompt = str(b.get("prompt") or "")
             timing_repaired = False
             if generation_type == "video":
