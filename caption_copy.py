@@ -52,6 +52,14 @@ def suggest(app,briefs):
     return result
 
 
+def visible_style(style,requested):
+    """A model may name a color but leave its effect switched off. Turn on what was asked for."""
+    style=dict(style)
+    for color,amount,value in (('background','background_opacity',.8),('glow_color','glow',12)):
+        if color in style and not style.get(amount) and requested.get(amount)!=0:style[amount]=requested.get(amount) or value
+    return style
+
+
 def appearance(app,message,fallback):
     import captions
     available=getattr(app,'magia_model_available',getattr(app,'formatter_available',lambda:False))
@@ -62,6 +70,6 @@ def appearance(app,message,fallback):
     cmd=[app.FORMATTER_BIN,'-m',app.FORMATTER_MODEL,'-p',prompt,'-n','450','--temp','0.1','--no-display-prompt','--log-disable','--single-turn','--simple-io']
     try:
         runner=getattr(app,'run_magia_model',app.run_formatter_command);run=runner(cmd,timeout=60);style=parse_copy(run.stdout).get('style')
-        if run.returncode==0 and isinstance(style,dict):captions.validate_style(style);return style or fallback
+        if run.returncode==0 and isinstance(style,dict):captions.validate_style(style);return visible_style(style,fallback) or fallback
     except (ValueError,OSError,TimeoutError,__import__('subprocess').TimeoutExpired):pass
     return fallback

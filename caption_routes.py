@@ -1,5 +1,6 @@
 """Caption UI, Magia and MCP share these revision-checked operations."""
 import copy
+import re
 import captions
 import editor_service
 import local_fonts
@@ -93,7 +94,17 @@ def chat(app,project,message,body):
         text_by_clip=dict(zip((clip['id'] for clip in picture),caption_copy.suggest(app,briefs)))
         request={'project':project['slug'],'revision':editor_service.revision(project),'action':'create','clip_ids':list(text_by_clip),'mode':'editorial','text':text_by_clip,'direction':message}
         return {'reply':f'Review the editable on-screen captions for {len(picture)} picture clips.','mode':'guided','suggestions':[{'label':'Use dialogue instead','message':'Add editable dialogue captions.'}],**propose(app,request)}
-    if re.search(r'add|create|editable|generate|apply',lower):
+    if re.search(r'(?:turn off|switch off|disable|hide)\b.*\b(?:captions?|subtitles?)',lower) and project.get('captionTracks'):
+        request={'project':project['slug'],'revision':editor_service.revision(project),'action':'visibility','scope':cue_scope,'hidden':True,'direction':message}
+        try:return {'reply':'Hide these captions. They stay editable and you can turn them on again.','suggestions':[],'mode':'guided',**propose(app,request)}
+        except ValueError as e:return {'reply':str(e)+'.' if not str(e).endswith('.') else str(e),'suggestions':[],'mode':'guided'}
+    turn_on=re.search(r'(?:turn on|switch on|enable|show)\b.*\bcaptions?',lower)
+    if turn_on and any(cue.get('origin')!='manual' for track in project.get('captionTracks',[]) for cue in track['cues']):
+        candidate,changed=show_all(project)
+        if not changed:return {'reply':'Your captions are already on. Would you like to change how they look?','suggestions':[{'label':'Readable background','message':'Give the captions a black background and make the font bold.'}],'mode':'guided'}
+        import magia_chat
+        return {'reply':'Show the captions you already have.','suggestions':[],'mode':'guided','proposal':magia_chat.store_candidate(project,candidate,[{'clip':'Captions','changes':['Show captions']}],'Caption visibility',message,scope='timeline')}
+    if turn_on or re.search(r'add|create|editable|generate|apply',lower):
         media={m['id']:m for m in project['media']}
         eligible=[identifier for identifier in targets if media[clips[identifier][1]['mediaId']].get('transcript',{}).get('words')]
         if not eligible:return {'reply':'Generate or align word timestamps for the source first. In the Clip panel, choose Generate word subtitles, or use the song’s saved lyrics. Then create editable captions here.','suggestions':[{'label':'Generate word timestamps','message':'Generate word subtitles.'},{'label':'Use saved lyrics','message':'Use the saved song lyrics as captions.'}],'mode':'guided'}
@@ -102,13 +113,78 @@ def chat(app,project,message,body):
     return None
 
 
+def _wants_captions(lower):
+    return bool(re.search(r'(?:turn on|switch on|enable|show|add|create|generate|with)\b[^.;]*\b(?:captions?|subtitles?)',lower)
+                and not re.search(r'(?:no|without|don.t|remove|hide|turn off)\b[^.,;]*(?:captions?|subtitles?)',lower))
+
+
+def _spoken(project):
+    """Audible clips with word timings. One voice is captioned once."""
+    media={m['id']:m for m in project['media']};found=[]
+    for track,clip in captions.lookup(project).values():
+        if not track.get('muted') and not clip.get('muted') and (media[clip['mediaId']].get('transcript') or {}).get('words'):found.append(clip['id'])
+    return found
+
+
+def _title_proposal(app,project,title,message,with_captions=False):
+    import lesson_layout,magia_chat
+    candidate=lesson_layout.set_title(project,title['text'],title['start'],title['end'],title.get('style'),origin='manual')
+    summary=[{'clip':'Title','changes':['“'+title['text']+f"” from {title['start']:.1f}s to {title['end']:.1f}s"]}];note=''
+    if with_captions:
+        spoken=_spoken(project)
+        if any(cue.get('origin') in ('transcript','lyrics') for track in project.get('captionTracks',[]) for cue in track['cues']):
+            candidate,shown=show_all(candidate)
+            if shown:summary.append({'clip':'Captions','changes':['Show the captions you already have']})
+            else:note=' Your captions are already on.'
+        elif spoken:
+            captions.create(candidate,spoken);summary.append({'clip':'Captions','changes':['Editable captions from the narration']})
+        else:note=' Captions need word timings first: ask me to “Generate word subtitles”, then turn on captions.'
+    return {'reply':'Here is the title for you to review.'+note,'mode':'guided','suggestions':[],
+            'proposal':magia_chat.store_candidate(project,candidate,summary,'Title and captions' if len(summary)>1 else 'Add title',message,scope='timeline')}
+
+
+def show_all(project):
+    """Unhide caption tracks and cues. Returns the edit and whether anything changed."""
+    candidate=copy.deepcopy(project);changed=False
+    for track in candidate.get('captionTracks',[]):
+        if track.get('muted'):track['muted']=False;changed=True
+        for cue in track['cues']:
+            if cue.get('hidden'):cue['hidden']=False;changed=True
+    return candidate,changed
+
+
+def title_chat(app,project,message,body):
+    """"Add a title that says …", with captions in the same sentence when asked."""
+    import lesson_layout
+    if body.get('workspace')=='storyboard' or body.get('selected_caption_id'):return None
+    title=lesson_layout.title_request(message,project,body.get('playhead'))
+    if title is None:return None
+    return _title_proposal(app,project,title,message,_wants_captions(message.replace(title['text'],' ').casefold()))
+
+
+def model_composition(app,project,message,body,decision):
+    """Titles and lessons the language model recognised in less usual wording."""
+    import lesson_layout
+    if decision['intent'] not in ('title','lesson'):return None
+    value=decision[decision['intent']];text=str(value.get('text') or value.get('title') or '').strip()[:200]
+    try:
+        if decision['intent']=='lesson':
+            corner=value.get('corner') if value.get('corner') in lesson_layout.CORNERS else 'bottom-right'
+            return {**lesson_layout.propose(app,project,{'title':text,'corner':corner,'captions':value.get('captions') is True,'direction':message}),'mode':'local'}
+        number=lambda key,default:float(value[key]) if isinstance(value.get(key),(int,float)) and not isinstance(value.get(key),bool) else default
+        start=max(0,number('start',0));end=number('end',start+3)
+        if not text or end<=start:return {'reply':'What should the title say? For example: Add a title that says “How it works” for the first 3 seconds.','mode':'local','suggestions':[]}
+        return {**_title_proposal(app,project,{'text':text,'start':start,'end':end},message),'mode':'local'}
+    except ValueError as error:return {'reply':str(error),'mode':'local','suggestions':[]}
+
+
 def preflight(project,message,body):
     """Resolve missing picture/speech prerequisites before proposing any job."""
     import re
     if body.get('workspace')=='storyboard' or not re.search(r'caption|subtitle|lyrics',message,re.I):return None
     if re.search(r'(?:audio only|audio-only)',message,re.I):return None
     media={m['id']:m for m in project.get('media',[])}
-    pictures=[c for t in project.get('tracks',[]) if t.get('kind')=='video' and not t.get('muted') for c in t.get('clips',[]) if not c.get('muted') and media.get(c['mediaId'],{}).get('kind') in ('video','image') and media.get(c['mediaId'],{}).get('status','ready')=='ready']
+    pictures=[c for t in project.get('tracks',[]) if t.get('kind')=='video' and not t.get('muted') for c in t.get('clips',[]) if media.get(c['mediaId'],{}).get('kind') in ('video','image') and media.get(c['mediaId'],{}).get('status','ready')=='ready']
     if pictures:return None
     audio=[c for t in project.get('tracks',[]) if t.get('kind')=='audio' and not t.get('muted') for c in t.get('clips',[]) if not c.get('muted')]
     library=any(m.get('kind') in ('video','image') and m.get('status','ready')=='ready' for m in media.values())

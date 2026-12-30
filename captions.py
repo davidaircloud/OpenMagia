@@ -110,7 +110,7 @@ def create(project,clip_ids,mode='transcript',text='',display='phrase',append=Fa
             if not eligible:raise ValueError('Generate or align source word timestamps first, then create editable captions')
             chunk=[]
             for i,w in eligible:
-                if chunk and (display=='word' or len(chunk)>=6 or w['start']-chunk[0][1]['start']>2.5 or w['start']-chunk[-1][1]['end']>.55):
+                if chunk and (display=='word' or (chunk[-1][1]['word'].rstrip('"”’\')').endswith(('.','!','?')) and len(chunk)>1) or len(chunk)>=6 or w['start']-chunk[0][1]['start']>2.5 or w['start']-chunk[-1][1]['end']>.55):
                     groups.append({'text':' '.join(x['word'] for _,x in chunk),'low':chunk[0][1]['start'],'high':chunk[-1][1]['end'],'ids':[word_id(x,j) for j,x in chunk]});chunk=[]
                 chunk.append((i,w))
             if chunk:groups.append({'text':' '.join(x['word'] for _,x in chunk),'low':chunk[0][1]['start'],'high':chunk[-1][1]['end'],'ids':[word_id(x,j) for j,x in chunk]})

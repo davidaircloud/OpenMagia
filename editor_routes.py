@@ -14,7 +14,7 @@ from color_luts import parse_cube
 # Proposals these tools prepare can be prepared again against a newer revision:
 # Magia uses that to apply a sibling suggestion after another one changed the
 # project, and refresh_magia_suggestion exposes it to agents.
-REPLAYABLE=('production-propose','motion-propose','caption-propose','inspector-propose','generation-propose','place-media-propose','close-gaps')
+REPLAYABLE=('production-propose','motion-propose','caption-propose','inspector-propose','generation-propose','place-media-propose','close-gaps','lesson-propose')
 
 
 def handle(handler, app, action, body):
@@ -42,6 +42,12 @@ def _handle(handler, app, action, body):
             project=app.load_project()
             if body.get('project')!=project['slug']:raise ValueError('The active project changed')
             return timeline_arrange.place_media(app,project,body)
+    if action=='lesson-propose':
+        import lesson_layout
+        with app.lock:
+            project=app.load_project()
+            if body.get('project')!=project['slug']:raise ValueError('The active project changed')
+            return lesson_layout.propose(app,project,body)
     if action=='generation-propose':
         import generation_tools
         with app.lock:

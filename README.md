@@ -260,6 +260,11 @@ and a take from Speech or any recording up to 2 minutes, and generate. The portr
 that audio word for word with matching lips. If the speech is already on the timeline,
 the avatar is placed over it, muted, so the voice plays once.
 
+Then ask Magia: "Make a lesson where my presenter explains the paper boat clip, with a
+title that says “How AI makes video” and captions." The presenter opens full screen,
+moves to a corner while the material plays, then returns. This layout doesn't need a
+language model, and agents can use it through `propose_lesson_layout`.
+
 Each 3 seconds of speech is one part and can take several minutes at Standard 480p. Use
 only your own likeness, an original character, or someone who gave you permission. The
 download is about 52 GB. Code and weights use the MIT license.
