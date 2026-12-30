@@ -1797,18 +1797,92 @@ function inspectorNameField(value, save) {
   field.appendChild(label);field.appendChild(input);return field;
 }
 
+/* The name is the inspector's title. It is edited in place. */
+function inspectorTitleField(value,save){
+  const field=inspectorNameField(value,save),input=$('input',field);
+  field.className='inspectorTitle';$('label',field).remove();
+  input.setAttribute('aria-label','Name');input.title='Rename';return field;
+}
+
+/* What made this item, from its scene when that still exists or from its own record. */
+function generationSource(m){
+  const g=m?.generation||{},scene=state.scenes.find(s=>s.id===m?.scene_id||s.mediaId&&s.mediaId===m?.id);
+  const type=scene?.generation_type||g.type||(g.prompt?m.kind:''),params={...(g.params||{}),...(scene?.params||{})};
+  const models=type==='image'?imageModelCards():type==='video'?videoBackendCards():[];
+  let model=type==='image'?g.image_model||scene?.image_model||params.image_model:type==='video'?g.backend:'';
+  if(type==='image'&&!models.some(item=>item.id===model))model='';
+  if(type==='video'&&!models.some(item=>item.id===model))model='';
+  return {type,params,model,models,prompt:scene?.original_prompt||g.original_prompt||scene?.prompt||g.prompt||'',scene,
+    references:scene?.reference_media_ids||g.reference_media_ids||[],source:scene?.source_media_id||g.source_media_id||'',frame:scene?.source_frame||'last',
+    characters:scene?.character_ids||[],characterReferences:scene?.character_reference_ids||{},skill:scene?.prompt_skill_id||g.prompt_skill_id||''};
+}
+function videoBackendCards(){
+  const ready=id=>!!(engine?.video_backends||[]).find(item=>item.id===id)?.ready;
+  return [{id:'h3-metal',name:'MiniMax H3',available:ready('h3-metal')},{id:'h3mlx',name:'H3MLX',available:ready('h3mlx')},{id:'fastvideo',name:'FastVideo',available:ready('fastvideo')}];
+}
+/* Images and videos can be made again with another installed model, like speech. */
+function otherModelButtons(m){
+  const made=generationSource(m);
+  if(!['image','video'].includes(made.type)||!made.prompt||m.generation?.engine==='huashu-motion')return [];
+  const active=made.type==='image'?currentImageModel():engine?.h3_backend,current=made.model||active;
+  const others=made.models.filter(item=>item.id!==current),ready=others.filter(item=>item.available);
+  if(!ready.length)return others.length?[toolButton('Get another '+made.type+' model to compare',openModelLibrary)]:[];
+  return ready.map(item=>toolButton('Run same with '+item.name,button=>runVisualWithOtherModel(made,item,button)));
+}
+async function runVisualWithOtherModel(made,other,button){
+  button.disabled=true;
+  try{
+    if(made.type==='image')await selectImageBackend(other.id);
+    else{await api('/api/models/select',{method:'POST',body:{kind:'h3_backend',model_id:other.id,role:'video_generation'}});await refresh(true);}
+    setHubView('editor');setInspectorTab('generate');$('#genType').value=made.type;applyGenerationType();
+    const missing=fillVisualComposer(made);
+    toast(missing?'Some references are no longer in Media. Check them before you generate.':other.name+' is active with the same settings. Review and generate.',missing?'warn':'ok');
+    $('#genBtn').focus();
+  }finally{button.disabled=false;}
+}
+function fillVisualComposer(made){
+  const p=made.params,choose=(id,value)=>{const select=$('#'+id);if(value!==undefined&&[...select.options].some(option=>option.value===String(value)))select.value=String(value);};
+  $('#genPrompt').value=made.prompt;
+  if(p.seed!==undefined)$('#genSeed').value=p.seed;
+  if(p.width&&p.height){choose('genAspect',canvasAspect({width:+p.width,height:+p.height}));choose('genResolution',Math.max(+p.width,+p.height)>2048?'4k':Math.max(+p.width,+p.height)>1408?'2k':Math.max(+p.width,+p.height)>=768?'native':'preview');}
+  choose('genQuality',p.quality);choose('genAudioMode',p.audio_mode);
+  if(made.type==='video'){
+    // FastVideo needs at least five seconds and always uses eight steps.
+    if(p.frames)$('#genFrames').value=Math.max(+$('#genFrames').min||8,+p.frames);
+    if(p.steps&&engine?.h3_backend!=='fastvideo')$('#genSteps').value=made.model==='fastvideo'?30:p.steps;
+    updateSecsHint();
+  }
+  const available=made.references.filter(id=>mediaById(id));selRefs=new Set(available);
+  selChars=new Set(made.characters.filter(id=>state.characters.some(c=>c.id===id)));
+  selectedCharRefs=new Map([...selChars].filter(id=>made.characterReferences[id]).map(id=>[id,new Set(made.characterReferences[id])]));
+  const opening=made.type==='video'&&mediaById(made.source);
+  sourceSelection=opening?{mediaId:opening.id,frame:made.frame,name:opening.name}:null;
+  activePromptSkill=(SKILL_CATALOG||[]).find(skill=>skill.id===made.skill)||null;
+  renderActivePromptSkill();renderSourceContext();renderGenerate();
+  return available.length!==made.references.length||selChars.size!==made.characters.length||made.type==='video'&&!!made.source&&!opening;
+}
+
 function generationMetadataField(m){
  const g=m.generation;if(!g||g.type!=='avatar'&&!g.prompt&&!g.lyrics&&!g.params?.lyrics)return null;
- const field=div('field generationMetadata'),title=document.createElement('label');title.textContent='Generation details';field.appendChild(title);
- for(const [label,value] of [[g.type==='speech'?'Script':'Prompt',g.prompt],['Lyrics',g.performed_lyrics||g.lyrics||g.params?.lyrics],['Model',g.engine||g.backend||g.params?.music_model||g.model],['Seed',g.params?.seed],['Generation settings',g.params?JSON.stringify(g.params,null,2):null],['Created for',g.music_context?.purpose]]){
-  if(value===undefined||value===null||value==='')continue;const details=document.createElement('details'),summary=document.createElement('summary'),text=document.createElement('p');summary.textContent=label;text.textContent=String(value);details.append(summary,text);field.appendChild(details);
- }
+ const field=div('field generationMetadata'),made=generationSource(m),p=g.params||{};
+ const words=(label,value)=>{if(!value)return;const text=document.createElement('p');text.className='generationWords';text.tabIndex=0;text.textContent=value;field.append(inspectorFieldHeading(label,value),text);};
+ words(g.type==='speech'?'Script':'Prompt',made.prompt||g.prompt);
+ words('Lyrics',g.performed_lyrics||g.lyrics||p.lyrics);
+ const facts=[['Model',made.models.find(item=>item.id===made.model)?.name||g.engine||g.backend||p.music_model||g.model],['Seed',p.seed],['Steps',p.steps],['Created for',g.music_context?.purpose]].filter(([,value])=>value!==undefined&&value!==null&&value!=='');
+ if(facts.length)field.appendChild(inspectorFacts(facts));
+ if(g.params){const details=document.createElement('details'),summary=document.createElement('summary'),text=document.createElement('pre'),all=JSON.stringify(g.params,null,2);summary.textContent='All settings';text.textContent=all;const copy=toolButton('Copy settings',button=>copyInspectorText(all,button,'Settings'));details.append(summary,text,copy);field.appendChild(details);}
  if(m.kind==='audio'&&(g.performed_lyrics||g.lyrics||g.params?.lyrics)&&String(g.performed_lyrics||g.lyrics||g.params?.lyrics).split('\n').some(line=>line.trim()&&!/^\[.*\]$/.test(line.trim()))){
   field.appendChild(magiaChatAction('Use lyrics as captions',()=>{const c=state.tracks.filter(t=>t.kind==='audio').flatMap(t=>t.clips).find(c=>c.mediaId===m.id);if(!c){toast('Add this song to an audio track first','warn');return;}sel={type:'clip',id:c.id};openTimelineMagia();sendMagiaChat('Use the saved song lyrics as captions.');},'btn ghost'));
  }
  if(g.type==='speech'&&g.params?.speech_model){const other=speechModels().find(item=>item.id!==g.params.speech_model);if(other)field.appendChild(toolButton('Run same with '+other.name,button=>runSpeechWithOtherModel(g,other,button)));}
+ field.append(...otherModelButtons(m));
  if(m.transcript?.lyric_coverage!==undefined){const status=document.createElement('p');status.textContent=`Lyrics aligned: ${Math.round(m.transcript.lyric_coverage*100)}%. Review word timing before export.`;field.appendChild(status);if(m.transcript.unaligned_lyrics?.length){const missing=document.createElement('p');missing.textContent='Unaligned words: '+m.transcript.unaligned_lyrics.join(' ');field.appendChild(missing);}}
  return field;
+}
+function inspectorFacts(rows){
+ const list=document.createElement('dl');list.className='inspectorFacts';
+ for(const [label,value] of rows){const name=document.createElement('dt'),text=document.createElement('dd');name.textContent=label;value instanceof Node?text.appendChild(value):text.textContent=String(value);list.append(name,text);}
+ return list;
 }
 /* Song edits run on the local ACE Music engine. Each one makes a new song in Media. */
 const SONG_EDITS=[
@@ -1877,24 +1951,17 @@ function renderMediaInsp(body, hint, id) {
   const m = mediaById(id); if (!m) { sel = null; return renderInspector(); }
   hint.textContent = 'media';
   body.classList.add('mediaInspector');
-  const t = div('inspectorIdentity'); t.innerHTML = '<span class="scopeLabel">Media asset</span><div class="t">' + esc(m.name) + '</div><div class="d">' + m.kind + ' · ' + (m.source || '') + '</div>';
-  body.appendChild(t);
-  body.appendChild(inspectorNameField(m.name,name=>api('/api/media/'+m.id,{method:'PUT',body:{name}}).then(refresh).catch(e=>toast(e.message,'err'))));
-  const f = div('field');
-  f.classList.add('inspectorSection');
-  const details = div('inspectorDetails');
-  details.innerHTML = 'Duration: <b>' + fmtDur(m.duration) + '</b><br>Size: ' + m.w + '×' + m.h +
-    '<br>Audio: ' + (m.hasAudio ? 'yes' : 'no') + '<br>Stored: ';
-  // clickable path -> reveals the file in Finder
-  const pathLink = document.createElement('a');
-  pathLink.className = 'pathlink';
-  pathLink.textContent = m.src; pathLink.title = 'Reveal in Finder';
-  pathLink.href = '/api/reveal?path=' + encodeURIComponent(m.src);
-  pathLink.addEventListener('click', (e) => { e.preventDefault(); api(pathLink.href).then(() => toast('Revealed in Finder', 'ok')).catch(err => toast(err.message, 'err')); });
-  details.appendChild(pathLink);
-  const lab = document.createElement('label'); lab.textContent = 'Details';
-  f.appendChild(lab); f.appendChild(details);
-  body.appendChild(f);
+  body.appendChild(inspectorTitleField(m.name,name=>api('/api/media/'+m.id,{method:'PUT',body:{name}}).then(refresh).catch(e=>toast(e.message,'err'))));
+  const pathLink=document.createElement('a');
+  pathLink.className='pathlink';pathLink.textContent=m.src;pathLink.title='Reveal in Finder';
+  pathLink.href='/api/reveal?path='+encodeURIComponent(m.src);
+  pathLink.addEventListener('click',e=>{e.preventDefault();revealMediaFile(m);});
+  const rows=[];
+  if(m.kind!=='image')rows.push(['Duration',fmtDur(m.duration)]);
+  if(m.w&&m.h)rows.push(['Size',m.w+' × '+m.h]);
+  if(m.kind==='video')rows.push(['Sound',m.hasAudio?'Yes':'No']);
+  rows.push(['File',pathLink]);
+  const facts=div('field inspectorSection');facts.appendChild(inspectorFacts(rows));body.appendChild(facts);
   const preview=div('inspectorMediaPreview');
   if(m.kind==='image'){const image=document.createElement('img');image.src=mediaUrl(m);image.alt=m.name;preview.appendChild(image);}
   else if(m.kind==='audio'){const audio=document.createElement('audio');audio.src=mediaUrl(m);audio.controls=true;audio.preload='metadata';preview.appendChild(audio);}
@@ -1927,7 +1994,7 @@ function renderSceneInsp(body, hint, id) {
   body.classList.add('sceneInspector');
   if(['queued','running'].includes(sc.status))body.appendChild(generationProgressField(sc));
   if(sc.status==='error')body.appendChild(generationErrorField(sc));
-  body.appendChild(inspectorNameField(sc.name,name=>api('/api/scenes/'+sc.id,{method:'PUT',body:{name}}).then(refresh).catch(e=>toast(e.message,'err'))));
+  body.appendChild(inspectorTitleField(sc.name,name=>api('/api/scenes/'+sc.id,{method:'PUT',body:{name}}).then(refresh).catch(e=>toast(e.message,'err'))));
   const sceneMedia=mediaById(sc.mediaId);if(sceneMedia)body.appendChild(revealMediaField(sceneMedia));
   if(isMusic&&sceneMedia&&sceneMedia.kind==='audio'){const preview=div('inspectorMediaPreview');const audio=document.createElement('audio');audio.src=mediaUrl(sceneMedia);audio.controls=true;audio.preload='metadata';preview.dataset.src=mediaUrl(sceneMedia);preview.appendChild(audio);body.appendChild(preview);const songEdit=songEditField(sceneMedia);if(songEdit)body.appendChild(songEdit);}
 
@@ -2010,7 +2077,10 @@ function renderSceneInsp(body, hint, id) {
     (sc.chain ? '<br>Chains from previous: yes' : '');
   body.appendChild(d);
   if((isSpeech||isAvatar)&&sceneMedia){const generation=generationMetadataField(sceneMedia);if(generation)body.appendChild(generation);}
-  if(sceneMedia&&!isMusic)body.appendChild(continuityStyleUpdateField(sceneMedia.id));
+  if(sceneMedia&&!isMusic){
+    const others=otherModelButtons(sceneMedia);if(others.length){const field=div('field otherModels');field.append(...others);body.appendChild(field);}
+    body.appendChild(continuityStyleUpdateField(sceneMedia.id));
+  }
 }
 
 const generationEstimates=new Map();
@@ -2048,10 +2118,8 @@ function renderClipInsp(body, hint, id) {
   const isAudio=tr&&tr.kind==='audio',isVideo=tr&&tr.kind==='video';
   hint.textContent = '';
   body.classList.add('clipInspector');
-  const head = div('clipInspectorIdentity');
-  head.innerHTML = '<div><div class="t">' + esc(m ? m.name : '?') + '</div><div class="d">on ' + (tr ? tr.name : '?') + ' · ' + (m ? m.kind : '') + '</div></div>';
-  const identityFields=[head];
-  if(m)identityFields.push(inspectorNameField(m.name,name=>{
+  const identityFields=[];
+  if(m)identityFields.push(inspectorTitleField(m.name,name=>{
     const request=c.sceneId?api('/api/scenes/'+c.sceneId,{method:'PUT',body:{name}}):api('/api/media/'+m.id,{method:'PUT',body:{name}});
     request.then(refresh).catch(e=>toast(e.message,'err'));
   }));
@@ -3144,6 +3212,7 @@ function syncMusicModelCard(){bindMusicComposer();const runtime=musicRuntime(),e
   entry.name=runtime?.model?.includes('ACE')?'ACE Music V1 Flash':'YuE 2';
   entry.detail=runtime?(runtime.ready?('Song composer · '+(runtime.device||'local runtime')+' · description, lyrics, '+(ace?'tempo, key, time signature, score, seed':'plan, score, seed')):('Not ready · '+(((runtime.missing||[]).join(' · '))||'no runtime selected'))):'Music generation · runtime not detected';
   entry.note=runtime&&!runtime.ready?'Install YuE 2 in Models':'';}
+function openModelLibrary(){pendingModelTab='available';setHubView('settings');}
 function openModelAddons(){pendingModelTab='addons';setHubView('settings');}
 function syncAceComposer(ace){
   const status=engine?.ace_music||{},outdated=ace&&!!status.outdated,filter=$('#musicHissyfilter'),abc=$('#musicAbc'),help=$('#musicAbcHelp'),note=$('#musicAceNote');
@@ -3436,7 +3505,7 @@ let speechBound=false,speechVoice={id:'',allowed:false};
 function speechModels(){return engine?.speech?.models||[];}
 function speechModelName(id){return speechModels().find(item=>item.id===id)?.name||id||'';}
 function speechModelCards(){const detail={voxcpm2:'Voice cloning, new voices and directed emotion · 30 languages','qwen3-tts':'Voice cloning and new voices · 10 languages'};return speechModels().map(item=>({id:item.id,name:item.name,type:'Speech',detail:detail[item.id]||'',available:item.ready}));}
-function openSpeechModels(){pendingModelTab='available';setHubView('settings');}
+function openSpeechModels(){openModelLibrary();}
 async function selectSpeechModel(id){await api('/api/models/select',{method:'POST',body:{kind:'speech_backend',model_id:id,role:'speech_generation'}});await refresh(true);applyGenerationType();}
 function speechRecordings(){return (state?.media||[]).filter(m=>(!m.status||m.status==='ready')&&(m.kind==='audio'||m.kind==='video'&&m.hasAudio));}
 function speechTranscriptOf(m){return (m?.transcript?.words||[]).filter(word=>word.end<=30).map(word=>String(word.word).trim()).join(' ').slice(0,1000);}
@@ -4655,6 +4724,30 @@ function zoomTimeline(dir) {
 }
 
 /* ---------------- export ---------------- */
+/* Subtitle choices belong to the export, and appear only when there is something to choose. */
+function exportHasWords(){return state.tracks.some(t=>!(t.muted&&t.kind==='video')&&t.clips.some(c=>c.subtitles&&mediaById(c.mediaId)?.transcript?.words?.length));}
+function exportHasText(){return exportHasWords()||captionView.cues.some(cue=>!cue.hidden&&cue.text);}
+function closeExportMenu(){const menu=$('#exportMenu');if(!menu||menu.hidden)return;menu.hidden=true;$('#exportBtn').setAttribute('aria-expanded','false');}
+async function saveSubtitleFile(format){
+  const result=await editorTool('subtitles',{format}),url=URL.createObjectURL(new Blob([result.text],{type:'text/plain;charset=utf-8'})),link=document.createElement('a');
+  link.href=url;link.download=(state.name||'subtitles')+'.'+format;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function openExportMenu(){
+  if(!exportHasText()){doExport();return;}
+  const menu=$('#exportMenu'),button=$('#exportBtn');
+  if(!menu.hidden){closeExportMenu();return;}
+  menu.replaceChildren();
+  if(exportHasWords()){
+    let burn=!!state.subtitle_burn_in;
+    const row=toggleRow('Burn subtitles into the video',burn,async enabled=>{burn=enabled;help.textContent=text();try{await editorTool('burn-in',{enabled});state.subtitle_burn_in=enabled;}catch(error){toast(error.message,'err');}});
+    const help=document.createElement('p'),text=()=>burn?'Everyone sees them, and they cannot be turned off.':'Viewers can turn them on in their player.';help.textContent=text();
+    menu.append(row,help);
+  }
+  const files=div('exportFiles'),label=document.createElement('span');label.textContent='Subtitle file';
+  files.append(label,...['srt','vtt'].map(format=>toolButton(format.toUpperCase(),()=>saveSubtitleFile(format))));menu.appendChild(files);
+  const go=document.createElement('button');go.type='button';go.className='btn primary';go.id='exportNow';go.textContent='Export video';go.addEventListener('click',()=>{closeExportMenu();doExport();});menu.appendChild(go);
+  menu.hidden=false;button.setAttribute('aria-expanded','true');go.focus();
+}
 function doExport() {
   const btn = $('#exportBtn'); btn.disabled = true; btn.textContent = 'Exporting…';
   const startedAt = Date.now();
@@ -5511,7 +5604,9 @@ function bindEvents() {
   const addTrack = (kind) => api('/api/tracks', { method: 'POST', body: { kind } }).then(() => { toast('Added ' + kind + ' track', 'ok'); refresh(); }).catch(e => toast(e.message, 'err'));
   $('#addVTrack').addEventListener('click', () => addTrack('video'));
   $('#addATrack').addEventListener('click', () => addTrack('audio'));
-  $('#exportBtn').addEventListener('click', doExport);
+  $('#exportBtn').addEventListener('click', openExportMenu);
+  document.addEventListener('pointerdown',event=>{if(!event.target.closest('.exportWrap'))closeExportMenu();});
+  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!$('#exportMenu').hidden){event.stopPropagation();closeExportMenu();$('#exportBtn').focus();}});
   $('#importBtn').addEventListener('click', () => $('#importFile').click());
   $('#importFile').addEventListener('change', (e) => { if (e.target.files.length) importFiles(Array.from(e.target.files)); e.target.value = ''; });
   // project name
@@ -5709,8 +5804,8 @@ async function watchEditorJob(job,host){
  finally{row.remove();}
 }
 function subtitleField(c,m){
- const field=div('field subtitleField'),heading=document.createElement('label');heading.textContent='Subtitles & footage search';field.appendChild(heading);
- field.appendChild(toggleRow('Show word subtitles',!!c.subtitles,value=>putClip(c,{subtitles:value})));
+ const field=div('field subtitleField'),heading=document.createElement('label');heading.textContent=m.kind==='audio'?'Subtitles':'Subtitles & footage search';field.appendChild(heading);
+ if(m.transcript?.words?.length)field.appendChild(toggleRow('Show word subtitles',!!c.subtitles,value=>putClip(c,{subtitles:value})));
  if(c.subtitles&&m.transcript?.words?.some(word=>word.start<c.out&&word.end>c.in)){
   field.appendChild(toolButton('Move word subtitles to caption layer',()=>captionEdit({action:'create',clip_ids:[c.id],display:'word'})));
  }
@@ -5729,15 +5824,13 @@ function subtitleField(c,m){
   else speech.hidden=false;
  }).catch(()=>{speech.hidden=false;});
  field.appendChild(toolButton(m.transcript?'Transcribe again':'Generate word subtitles',async button=>{button.disabled=true;const project=state.slug;try{await watchEditorJob(await editorTool('transcribe',{media_id:m.id}),field);if(state.slug===project){await putClip(c,{subtitles:true});await refresh(true);}toast('Word timestamps ready for review','ok');}finally{button.disabled=false;}}));
- field.appendChild(toolButton('Index what’s on screen',async button=>{button.disabled=true;try{await watchEditorJob(await editorTool('index-screen',{media_id:m.id}),field);await refresh(true);toast('Screen search ready','ok');}finally{button.disabled=false;}}));
+ if(m.kind!=='audio')field.appendChild(toolButton('Index what’s on screen',async button=>{button.disabled=true;try{await watchEditorJob(await editorTool('index-screen',{media_id:m.id}),field);await refresh(true);toast('Screen search ready','ok');}finally{button.disabled=false;}}));
  if(m.transcript?.words?.length){
   const note=document.createElement('small');note.textContent=(m.transcript.review_required?'Review word timing, especially quiet or overlapping speech. ':'')+'Times below are source seconds.';field.appendChild(note);
   const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Edit words & timing';details.appendChild(summary);const list=div('subtitleWords');details.appendChild(list);field.appendChild(details);
   let page=0;const words=m.transcript.words.map(w=>({...w}));const draw=()=>{list.replaceChildren();for(let i=page*60;i<Math.min(words.length,(page+1)*60);i++){const word=words[i],row=div('subtitleWord');for(const key of ['word','start','end']){const input=document.createElement('input');input.className='txt';input.type=key==='word'?'text':'number';input.value=word[key];input.setAttribute('aria-label',key+' for word '+(i+1));if(key!=='word'){input.step='.01';input.min='0';}input.addEventListener('change',()=>word[key]=key==='word'?input.value:+input.value);row.appendChild(input);}row.appendChild(toolButton('▶',()=>{seekTo(c.start+clipTimelineTime(c,word.start));}));list.appendChild(row);}const navigation=div('subtitlePagination');if(page>0)navigation.appendChild(toolButton('Previous',()=>{page--;draw();}));if((page+1)*60<words.length)navigation.appendChild(toolButton('Next',()=>{page++;draw();}));if(navigation.childElementCount)list.appendChild(navigation);};draw();
   details.appendChild(toolButton('Save words',async()=>{await editorTool('words',{media_id:m.id,words});await refresh(true);toast('Subtitle timing saved','ok');}));
  }
- for(const format of ['srt','vtt'])field.appendChild(toolButton('Export '+format.toUpperCase(),async()=>{const result=await editorTool('subtitles',{format});const url=URL.createObjectURL(new Blob([result.text],{type:'text/plain;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download=(state.name||'subtitles')+'.'+format;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}));
- field.appendChild(toggleRow('Burn subtitles into video export',!!state.subtitle_burn_in,async enabled=>{await editorTool('burn-in',{enabled});state.subtitle_burn_in=enabled;}));
  return field;
 }
 function colorManagementField(c){

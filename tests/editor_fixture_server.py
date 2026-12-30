@@ -43,6 +43,19 @@ if os.environ.get('OPENMAGIA_TEST_SPEECH')=='1':
     subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=orange:s=640x640','-frames:v','1',str(folder/'media/portrait.png')],check=True)
     project['media'].append({'id':'portrait','name':'My presenter','kind':'image','source':'imported','status':'ready','src':'media/portrait.png','duration':0,'hasAudio':False,'w':640,'h':640})
     project.setdefault('order',[]);project['tracks'].append({'id':'S1','name':'Audio','kind':'audio','clips':[]})
+if os.environ.get('OPENMAGIA_TEST_INSPECTOR')=='1':
+    # A generated still and a generated clip, with every model shown as installed.
+    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=1344x768','-frames:v','1',str(folder/'media/still.png')],check=True)
+    project['media'].append({'id':'still','name':'Maya portrait','kind':'image','source':'generated','status':'ready','src':'media/still.png','duration':0,'hasAudio':False,'w':1344,'h':768,'generation':{'type':'image','image_model':'h3-image','prompt':'A friendly presenter in soft window light','params':{'width':1344,'height':768,'seed':44,'steps':28}}})
+    project['media'][0].update(source='generated',generation={'type':'video','backend':'h3mlx','prompt':'A paper boat crosses a puddle','params':{'width':896,'height':512,'frames':96,'seed':7,'steps':20,'quality':'balanced','audio_mode':'silent'},'reference_media_ids':['still','gone']})
+    import qwen_image,h3_image,fast_video
+    for module in (qwen_image,h3_image,fast_video):
+        module.state=(lambda original:lambda *a,**k:{**original(*a,**k),'ready':True})(module.state)
+    server.select_model_source=lambda kind,path,endpoint,model,role,token:chosen.update({kind:model}) or {'ok':True}
+    chosen={};active=server.active_image_model
+    server.active_image_model=lambda:chosen.get('image_backend','h3-image')
+    server.using_fastvideo=lambda:chosen.get('h3_backend')=='fastvideo'
+    server.using_h3mlx=lambda:chosen.get('h3_backend','h3mlx')=='h3mlx'
 (folder/'project.json').write_text(json.dumps(project))
 server.ACTIVE_FILE.write_text(json.dumps({'slug':'test'}))
 # Deterministic adapter for production UI tests; never invokes an AI model.

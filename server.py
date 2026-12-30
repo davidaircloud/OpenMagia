@@ -5775,7 +5775,7 @@ def run_dedicated_image_job(scene_id, project):
             media.update({"src": str(output.relative_to(pdir)), "kind": "image", "status": "ready",
                 "duration": 0, "hasAudio": False, "w": (stored.get("image_canvas") or stored["params"])["width"], "h": (stored.get("image_canvas") or stored["params"])["height"],
                 "thumb": f"/media/gen-{scene_id}.png"})
-            media["generation"] = {"model": module.MODEL_ID, "prompt": stored["prompt"], "type": "image", "params": stored["params"]}
+            media["generation"] = {"model": module.MODEL_ID, "image_model": stored.get("image_model"), "prompt": stored["prompt"], "type": "image", "params": stored["params"]}
             stored.update({"status": "ready", "error": None, "mediaId": media["id"], "media": media_url(media)})
             save_project(latest)
     except Exception as exc:
@@ -6228,6 +6228,8 @@ def run_job(scene_id, project):
                                    "type": scene.get("generation_type", "video"),
                                    "frame_strategy": "middle_frame" if is_image else None}
                 m["status"] = "ready"
+            if not is_image:
+                m.setdefault("generation", {})["backend"] = "h3mlx" if using_h3mlx() else "h3-metal"
             if fastvideo_job:
                 m.setdefault("generation", {}).update({"backend":"fastvideo", "runtime":fastvideo_result,
                     "model":fast_video.MODELS["reference" if fastvideo_request["references"] else "text"][0],

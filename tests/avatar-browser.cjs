@@ -22,7 +22,7 @@ const shots = process.env.AVATAR_SHOTS;
   await page.click('#genBtn');
   await page.waitForFunction(() => state.media.some(m => m.generation?.type === 'avatar' && m.status === 'ready'), null, { timeout: 20000 });
   await page.evaluate(() => { const clip = state.tracks.flatMap(t => t.clips).find(c => mediaById(c.mediaId)?.generation?.type === 'avatar'); sel = { type: 'clip', id: clip.id }; setInspectorTab('inspect'); renderInspector(); });
-  await page.waitForSelector('text=Generation details'); await shot('3-properties');
+  await page.waitForSelector('text=All settings'); await shot('3-properties');
   await page.evaluate(() => setInspectorTab('generate'));
   await page.click('#avatarModelBtn'); await page.waitForSelector('.pickerRow:has-text("LongCat Avatar")'); await page.keyboard.press('Escape');
   await page.evaluate(() => setHubView('settings')); await page.waitForSelector('.managedModelRow:has-text("LongCat Avatar")');
