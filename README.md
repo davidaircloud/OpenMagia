@@ -251,3 +251,15 @@ voice and seed; nothing runs until you generate.
 Allow roughly 5 GB of disk space for VoxCPM2 and 8 GB for Qwen3-TTS. Both run through
 [mlx-audio](https://github.com/Blaizzy/mlx-audio), stay in their own folder under `addons/`,
 and are Apache-2.0.
+
+### LongCat Avatar
+
+On Apple Silicon with macOS 15 or later and at least 64 GB of memory, install LongCat
+Avatar in Settings → Models → Available. In Generate, choose **Avatar**, add a portrait
+and a take from Speech or any recording up to 2 minutes, and generate. The portrait says
+that audio word for word with matching lips. If the speech is already on the timeline,
+the avatar is placed over it, muted, so the voice plays once.
+
+Each 3 seconds of speech is one part and can take several minutes at Standard 480p. Use
+only your own likeness, an original character, or someone who gave you permission. The
+download is about 52 GB. Code and weights use the MIT license.

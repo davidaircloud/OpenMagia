@@ -1,0 +1,5 @@
+longcat-video-avatar-mlx @ https://github.com/fedeinfe/longcat-avatar-mlx/archive/2ab5b417473aea7fb9fbbb7323fdb94831132de0.tar.gz
+transformers
+librosa
+pillow
+ftfy

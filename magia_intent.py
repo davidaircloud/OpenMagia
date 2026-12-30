@@ -9,6 +9,7 @@ taken away: a request names what to make or what to change.
 import re
 
 CAPABILITIES = {
+    "avatar": r"(?:talking |ai |digital )?avatars?|talking[- ]heads?|lip[- ]?sync(?:ed|ing)?|(?:talking )?presenters?",
     "speech": r"speech(?:es)?|voice[- ]?overs?|voice (?:cloning|clones?)|narrations?|text[- ]to[- ]speech|voices?",
     "motion": r"huashu(?:[- ]motion)?|motion[- ](?:films?|graphics?|videos?|clips?|cards?|titles?)|kinetic (?:type|typography)|whiteboard",
     "music": r"music|songs?|soundtracks?|(?:background|music) tracks?|scores?|jingles?|tunes?",
@@ -95,6 +96,9 @@ def capability_reply(app, topic):
     if topic == "speech":
         return ("Yes. Generate → Speech speaks a script you write, in a voice cloned from a recording you have "
                 "permission to use or in a new voice you describe. It needs VoxCPM2 or Qwen3-TTS from Settings → Models.")
+    if topic == "avatar":
+        return ("Yes. Generate → Avatar makes a portrait speak a voice track with matching lips. Add an image of you or an "
+                "original character and a take from Speech. It needs LongCat Avatar from Settings → Models.")
     if topic == "effects":
         return ("Separate sound effects aren't something I can generate. New video takes can include matching sound, "
                 "and I can draft background music for your clips.")

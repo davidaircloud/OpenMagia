@@ -5,14 +5,11 @@ its own runtime and weights in one folder under addons/, so uninstalling one
 never touches the other. The editor server never imports MLX: speech_worker.py
 runs inside the add-on's Python and exits when the take is written.
 """
-import json
-import os
 from pathlib import Path
-import platform
 import re
-import shutil
 import subprocess
-import sys
+
+import mlx_addon
 
 ROOT = Path(__file__).resolve().parent
 ADDONS = ROOT / "addons"
@@ -50,18 +47,7 @@ def home(model_id):
 
 
 def managed_home(model_id):
-    target = home(model_id)
-    if target.is_symlink() or target.resolve() != target:
-        raise ValueError(MODELS[model_id]["name"] + " requires a non-redirected managed folder.")
-    return target
-
-
-def python(model_id):
-    return home(model_id) / "runtime" / "bin" / "python"
-
-
-def _receipt(model_id):
-    return home(model_id) / "installed.json"
+    return mlx_addon.managed(home(model_id), MODELS[model_id]["name"])
 
 
 def _receipt_value(model_id):
@@ -71,20 +57,8 @@ def _receipt_value(model_id):
 
 
 def state(model_id):
-    folder = home(model_id)
-    present = (folder / ".openmagia-managed").is_file() and not folder.is_symlink()
-    ready = outdated = False
-    if present and python(model_id).is_file():
-        try:
-            saved = json.loads(_receipt(model_id).read_text())
-            files = saved["files"]
-            ready = bool(files) and all((folder / "models" / name).stat().st_size == size
-                                        for name, size in files.items())
-            outdated = any(saved.get(key) != value for key, value in _receipt_value(model_id).items())
-        except (OSError, ValueError, KeyError, AttributeError, TypeError):
-            ready = False
-    return {"id": model_id, "name": MODELS[model_id]["name"], "ready": ready, "present": present,
-            "outdated": ready and outdated, "path": str(folder)}
+    return {"id": model_id, "name": MODELS[model_id]["name"],
+            **mlx_addon.state(home(model_id), _receipt_value(model_id))}
 
 
 def backends():
@@ -97,63 +71,12 @@ def backends():
 
 
 def environment(model_id):
-    folder = home(model_id)
-    return {**os.environ, "UV_CACHE_DIR": str(folder / "cache/uv"), "UV_PYTHON_INSTALL_DIR": str(folder / "python"),
-            "HF_HOME": str(folder / "cache/hf"), "HF_HUB_DISABLE_TELEMETRY": "1", "PYTHONUNBUFFERED": "1"}
+    return mlx_addon.environment(home(model_id))
 
 
 def install(model_id, report):
-    """Install or repair one model. Returns "installed", "updated" or "current"."""
-    if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
-        raise ValueError(MODELS[model_id]["name"] + " requires Apple Silicon.")
-    before = state(model_id)
-    if before["ready"] and not before["outdated"]:
-        return "current"
-    folder = managed_home(model_id)
-    folder.mkdir(parents=True, exist_ok=True)
-    marker = folder / ".openmagia-managed"
-    if not marker.exists() and any(folder.iterdir()):
-        raise ValueError("The " + MODELS[model_id]["name"] + " folder already contains unmanaged files.")
-    marker.touch()
-
-    def run(*args):
-        with subprocess.Popen([str(arg) for arg in args], cwd=folder, env=environment(model_id),
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as process:
-            detail = ""
-            for line in process.stdout:
-                if line.strip():
-                    detail = line.strip()[-400:]
-                    report(detail)
-            if process.wait():
-                raise RuntimeError(MODELS[model_id]["name"] + " installation failed. " + detail)
-
-    uv = shutil.which("uv")
-    if not uv:
-        uv = folder / "installer/bin/uv"
-        if not uv.is_file():
-            report("Preparing the speech installer")
-            run(sys.executable, "-m", "venv", folder / "installer")
-            run(folder / "installer/bin/python", "-m", "pip", "install", "uv==0.13.5")
-    if not python(model_id).is_file():
-        run(uv, "venv", "--python", "3.12", folder / "runtime")
-    report("Installing the speech runtime")
-    run(uv, "pip", "sync", "--require-hashes", "--python", python(model_id), LOCK)
-    files = {}
-    for name, (repository, revision) in MODELS[model_id]["weights"].items():
-        report("Downloading " + name)
-        run(python(model_id), "-P", WORKER, "download", repository, revision, folder / "models" / name)
-        for path in (folder / "models" / name).rglob("*"):
-            relative = path.relative_to(folder / "models")
-            if path.is_file() and ".cache" not in relative.parts:
-                files[str(relative)] = path.stat().st_size
-    if not any(name.endswith(".safetensors") for name in files):
-        raise RuntimeError(MODELS[model_id]["name"] + " weights did not download.")
-    # Download caches are only needed while installing.
-    shutil.rmtree(folder / "cache", ignore_errors=True)
-    temporary = _receipt(model_id).with_suffix(".tmp")
-    temporary.write_text(json.dumps({**_receipt_value(model_id), "files": files}))
-    temporary.replace(_receipt(model_id))
-    return "updated" if before["ready"] else "installed"
+    item = MODELS[model_id]
+    return mlx_addon.install(home(model_id), item["name"], _receipt_value(model_id), LOCK, WORKER, item["weights"], report)
 
 
 def _number(value, low, high, default):
@@ -254,13 +177,4 @@ def build_request(script, params, output, reference=None, transcript=""):
 
 def command(model_id, request_file):
     # -P keeps OpenMagia's own modules from shadowing the runtime's packages.
-    return [str(python(model_id)), "-P", str(WORKER), "generate", str(request_file)]
-
-
-def parse_progress(line):
-    """A worker progress line, or None for anything a library printed."""
-    try:
-        value = json.loads(line)
-    except ValueError:
-        return None
-    return value if isinstance(value, dict) and value.get("phase") else None
+    return [str(mlx_addon.python(home(model_id))), "-P", str(WORKER), "generate", str(request_file)]

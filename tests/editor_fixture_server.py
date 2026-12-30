@@ -36,6 +36,11 @@ if os.environ.get('OPENMAGIA_TEST_SPEECH')=='1':
         if model:speech_stand_in.install(speech_models.ADDONS,model,delay=1)
     subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','sine=duration=6',str(folder/'media/voice.wav')],check=True)
     project['media'].append({'id':'voice','name':'My voice memo','kind':'audio','source':'imported','status':'ready','src':'media/voice.wav','duration':6,'hasAudio':True,'w':0,'h':0,'transcript':{'words':[{'word':'Hello','start':1,'end':1.4},{'word':'there','start':1.5,'end':2}]}})
+    import avatar_models
+    from tests import avatar_stand_in
+    avatar_models.ADDONS=root/'addons';avatar_stand_in.install(avatar_models.ADDONS,delay=1)
+    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=orange:s=640x640','-frames:v','1',str(folder/'media/portrait.png')],check=True)
+    project['media'].append({'id':'portrait','name':'My presenter','kind':'image','source':'imported','status':'ready','src':'media/portrait.png','duration':0,'hasAudio':False,'w':640,'h':640})
     project.setdefault('order',[]);project['tracks'].append({'id':'S1','name':'Audio','kind':'audio','clips':[]})
 (folder/'project.json').write_text(json.dumps(project))
 server.ACTIVE_FILE.write_text(json.dumps({'slug':'test'}))

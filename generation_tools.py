@@ -3,14 +3,15 @@ import copy,time,uuid
 import editor_service
 
 SPEECH={'speech_model','voice','voice_description','voice_media_id','reference_text','delivery','voice_permission','guidance'}
-PARAMS=SPEECH|{'width','height','frames','steps','layers','reuse','seed','quality','audio_mode','image_model','lyrics','instrumental','duration_seconds'}
+AVATAR={'image_media_id','audio_media_id','resolution','likeness_permission'}
+PARAMS=SPEECH|AVATAR|{'width','height','frames','steps','layers','reuse','seed','quality','audio_mode','image_model','lyrics','instrumental','duration_seconds'}
 def propose(app,project,body):
     import production_service as production
     if body.get('revision')!=editor_service.revision(project):raise ValueError('The project changed. Inspect it before generating.')
     kind=body.get('kind');prompt=str(body.get('prompt') or '').strip()
-    if kind not in ('image','video','music','speech'):raise ValueError('Choose image, video, music or speech generation')
+    if kind not in ('image','video','music','speech','avatar'):raise ValueError('Choose image, video, music, speech or avatar generation')
     if not prompt and kind=='speech':return {'reply':'Ask for the exact words to speak and the voice: a Media recording the user may use, or a description of a new voice.','needs_details':['prompt']}
-    if not prompt:return {'reply':'Describe the subject or music direction before generation. Include length, format and visual style when relevant.','needs_details':['prompt']}
+    if not prompt and kind!='avatar':return {'reply':'Describe the subject or music direction before generation. Include length, format and visual style when relevant.','needs_details':['prompt']}
     if len(prompt)>6000:raise ValueError('Use a prompt of at most 6,000 characters')
     params=body.get('params') or {}
     if not isinstance(params,dict) or set(params)-PARAMS:raise ValueError('Unsupported generation property')
@@ -19,6 +20,8 @@ def propose(app,project,body):
     if kind=='music' and set(params)-{'lyrics','instrumental','duration_seconds','seed'}:raise ValueError('Choose music properties for a song')
     if kind!='speech' and set(params)&SPEECH:raise ValueError('Voice properties apply to speech generation')
     if kind=='speech':return _speech(app,production,project,body,prompt,params)
+    if kind!='avatar' and set(params)&AVATAR:raise ValueError('Portrait and speech properties apply to avatar generation')
+    if kind=='avatar':return _avatar(app,production,project,body,prompt,params)
     for key,low,high in [('width',256,4096),('height',256,4096),('frames',8,360),('steps',2,60),('layers',1,50),('reuse',1,4),('seed',0,2**32-1),('duration_seconds',1,600)]:
         if key in params and (isinstance(params[key],bool) or not isinstance(params[key],(int,float)) or (key!='duration_seconds' and not isinstance(params[key],int)) or not low<=params[key]<=high):raise ValueError('Invalid generation '+key)
     if 'lyrics' in params and (not isinstance(params['lyrics'],str) or len(params['lyrics'])>12000):raise ValueError('Use lyrics of at most 12,000 characters')
@@ -68,3 +71,16 @@ def _speech(app,production,project,body,prompt,params):
     speech_models.validate(prompt,params,project['media'])
     notes=[name+' follows the tone of the recording, so the delivery direction is not used'] if 'delivery' in speech_models.unused_settings(params) else []
     return _store(app,production,project,body,'speech',prompt,params,max(3,len(prompt)/14),notes=notes)
+
+
+def _avatar(app,production,project,body,prompt,params):
+    """One portrait speaks one voice track. The audio is used exactly as it is."""
+    import avatar_models
+    if set(params)-AVATAR-{'seed'}:raise ValueError('Choose avatar properties: portrait, speech, resolution and seed')
+    if body.get('reference_media_ids'):raise ValueError('Set image_media_id to the portrait and audio_media_id to the speech')
+    if params.get('resolution','480p') not in ('480p','720p'):raise ValueError('Avatar resolution must be 480p or 720p')
+    params=app.clamp_generation_params(params,'avatar')
+    if not avatar_models.state()['ready']:raise ValueError('Install '+avatar_models.NAME+' in Settings, Models first')
+    _,voice=avatar_models.validate(params,project['media']);seconds=float(voice['duration'])
+    notes=['Generated in '+str(avatar_models.segments(seconds))+' parts of about 3 seconds; each can take several minutes',"The video carries its speech: mute it if the same speech is already on the timeline"]
+    return _store(app,production,project,{**body,'name':body.get('name') or 'Avatar'},'avatar',prompt or avatar_models.DEFAULT_PROMPT,params,seconds,notes=notes)

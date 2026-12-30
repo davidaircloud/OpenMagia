@@ -34,7 +34,7 @@ class PromptComposerUiTests(unittest.TestCase):
         css = (ROOT / "style.css").read_text(encoding="utf-8")
         self.assertIn('class="h3Composer musicPromptCard"', html)
         self.assertIn('class="composerPromptLabel" for="musicPrompt"', html)
-        self.assertIn('.h3Composer :is(#genPrompt,#musicPrompt,#speechScript)', css)
+        self.assertIn('.h3Composer :is(#genPrompt,#musicPrompt,#speechScript,#avatarPrompt)', css)
         self.assertIn('#musicGenerationControls #musicLyrics{', css)
         # Lyrics keep the outlined field, drawn with the theme's control line.
         self.assertIn('#musicGenerationControls #musicLyrics{min-height:220px!important;margin-top:10px;padding:13px 14px!important;border:1px solid var(--control-line)!important', css)

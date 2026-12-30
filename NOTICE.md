@@ -61,6 +61,14 @@ OpenMagia would not exist without them.
 - Role: optional speech backends for voice cloning and designed voices, run by
   `speech_worker.py` inside each add-on's own Python environment.
 
+### LongCat-Video-Avatar 1.6
+- Upstream: <https://github.com/meituan-longcat/LongCat-Video>
+- Weights: `fedeinfe/LongCat-Video-Avatar-1.6-MLX-bf16`, downloaded at install time
+- Runtime: [longcat-avatar-mlx](https://github.com/fedeinfe/longcat-avatar-mlx), a fork of
+  [xocialize/longcat-avatar-mlx](https://github.com/xocialize/longcat-avatar-mlx), © 2026 xocialize / MVS Collective
+- License: MIT for the code and the weights
+- Role: optional lip-synced avatar backend, run by `avatar_worker.py` in its own Python environment.
+
 ### MiniMax-H3 checkpoints
 - Source: <https://huggingface.co/MiniMaxAI/MiniMax-H3>
 - Copyright © MiniMax AI. The checkpoints are downloaded at install time and
