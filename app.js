@@ -319,29 +319,85 @@ function getVideoEl(media,clipId) {
   el.dataset.bakedColor=valid?'true':'';el.dataset.clipId=clipId||first?.id||'';
   return el;
 }
+// Timeline sound is scheduled sample by sample instead of played through an <audio>
+// element: in Safari's engine those start late and replay the end of the last play
+// once they pass through a volume control. The object answers like a media element.
+const SOUND_RATE=48000,SOUND_SECONDS=10,soundStores={};
+function soundStore(media){
+  const url='/sound/'+encodeURIComponent(media.id)+'?v='+encodeURIComponent((state?.slug||'')+'-'+(media.asset_uid||''));
+  if(soundStores[media.id]?.url!==url)soundStores[media.id]={url,blocks:new Map(),duration:0};
+  return soundStores[media.id];
+}
+function soundBlock(store,index){
+  if(store.blocks.has(index)){const block=store.blocks.get(index);store.blocks.delete(index);store.blocks.set(index,block);return block;}
+  const bytes=SOUND_RATE*4*SOUND_SECONDS,block=(async()=>{
+    const response=await fetch(store.url,{headers:{Range:'bytes='+index*bytes+'-'+((index+1)*bytes-1)}});
+    const total=+(response.headers.get('Content-Range')||'').split('/')[1]||0;if(total)store.duration=total/4/SOUND_RATE;
+    if(response.status===416)return null;
+    if(!response.ok)throw new Error('This file’s sound could not be read.');
+    const data=new Int16Array(await response.arrayBuffer()),length=data.length>>1;if(!length)return null;
+    const buffer=new AudioBuffer({numberOfChannels:2,length,sampleRate:SOUND_RATE}),left=buffer.getChannelData(0),right=buffer.getChannelData(1);
+    for(let i=0;i<length;i++){left[i]=data[2*i]/32768;right[i]=data[2*i+1]/32768;}
+    return buffer;
+  })();
+  store.blocks.set(index,block);block.catch(()=>store.blocks.delete(index));
+  if(store.blocks.size>8)store.blocks.delete(store.blocks.keys().next().value);
+  return block;
+}
+class TimelineSound{
+  constructor(media,context,output){
+    Object.assign(this,{dataset:{},context,output,store:soundStore(media),paused:true,seeking:false,error:null,playbackRate:1,preservesPitch:true,volume:1,run:0,nodes:new Set(),from:0,started:0});
+    if(media.hasAudio)soundBlock(this.store,0).catch(error=>{this.error=error;});
+  }
+  get duration(){return this.store.duration;}
+  get ended(){return !!this.duration&&this.currentTime>=this.duration;}
+  get currentTime(){const time=this.paused||this.seeking?this.from:this.from+Math.max(0,this.context.currentTime-this.started);return this.duration?Math.min(this.duration,time):time;}
+  set currentTime(value){this.from=Math.max(0,+value||0);if(this.paused)soundBlock(this.store,Math.floor(this.from/SOUND_SECONDS)).catch(()=>{});else this.begin();}
+  play(){if(this.paused){this.paused=false;this.begin();}return Promise.resolve();}
+  pause(){if(this.paused)return;this.from=this.currentTime;this.paused=true;this.seeking=false;this.run++;this.silence();}
+  silence(){for(const node of this.nodes){node.onended=null;try{node.stop();}catch(_){}node.disconnect();}this.nodes.clear();}
+  async begin(){
+    const run=++this.run;this.silence();this.seeking=true;
+    try{
+      for(let index=Math.floor(this.from/SOUND_SECONDS);;index++){
+        const buffer=await soundBlock(this.store,index);if(run!==this.run)return;
+        if(!buffer){this.seeking=false;return;}
+        const begins=index*SOUND_SECONDS,late=!this.seeking&&this.started+begins-this.from<this.context.currentTime;
+        // The next piece arrived too late: continue from it, and the picture waits.
+        if(late)this.from=begins;
+        if(this.seeking||late){this.started=this.context.currentTime+.02;this.seeking=false;}
+        const node=this.context.createBufferSource(),skip=Math.max(0,this.from-begins);
+        if(skip<buffer.duration){node.buffer=buffer;node.connect(this.output);node.onended=()=>{this.nodes.delete(node);node.disconnect();};this.nodes.add(node);node.start(this.started+Math.max(0,begins-this.from),skip);}
+        while(this.started+begins-this.from-this.context.currentTime>SOUND_SECONDS/2){await new Promise(resolve=>setTimeout(resolve,250));if(run!==this.run)return;}
+      }
+    }catch(error){if(run===this.run){this.error=error;this.seeking=false;console.warn('Timeline sound',error);}}
+  }
+  remove(){this.pause();}removeAttribute(){}load(){}
+}
+function timelineAudioContext(){
+  const AudioCtor=window.AudioContext||window.webkitAudioContext;
+  if(!audioContext&&AudioCtor){try{audioContext=new AudioCtor({sampleRate:SOUND_RATE});}catch(_){audioContext=new AudioCtor();}}
+  return audioContext;
+}
 function getAudioEl(media,clipId) {
   const first=((state&&state.tracks)||[]).flatMap(track=>track.clips||[]).find(clip=>clip.mediaId===media.id);
   const key=!clipId||!first||first.id===clipId?media.id:media.id+':'+clipId;
+  const clip=clipId?findClip(clipId):first,speed=clip?.speed||{};
+  // Only the browser's own player keeps the pitch while the speed changes.
+  const changed=(speed.start??1)!==1||(speed.end??1)!==1;
   let el = audioEls[key];
+  if(el&&el.changedSpeed!==changed){el.pause();el.remove();audioGains[key]?.disconnect();delete audioGains[key];delete audioEls[key];activeAudioIds.delete(key);el=null;}
   if (!el) {
-    el = document.createElement('audio');
-    el.preload = 'auto'; el.src = mediaUrl(media); el.muted = false; el.playsInline = true;
-    pool.appendChild(el);
+    let gain=null;
+    try{const context=timelineAudioContext();if(context){gain=context.createGain();gain.connect(context.destination);audioGains[key]=gain;}}catch(error){console.warn('Web Audio unavailable',error);}
+    if(gain&&!changed)el=new TimelineSound(media,audioContext,gain);
+    else{
+      el=document.createElement('audio');el.preload='auto';el.src=mediaUrl(media);el.muted=false;el.playsInline=true;pool.appendChild(el);
+      try{if(gain)audioContext.createMediaElementSource(el).connect(gain);}catch(error){console.warn('Web Audio fallback unavailable',error);}
+    }
+    el.changedSpeed=changed;
     el.dataset.mediaId=media.id;el.dataset.audioKey=key;el.dataset.clipId=clipId||first?.id||'';
     audioEls[key] = el;
-    // Safari can report a playing hidden media element without delivering it
-    // audibly. Route timeline sources through an explicit Web Audio graph;
-    // the context is resumed synchronously from the Play user gesture.
-    try {
-      const AudioCtor = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtor) {
-        if (!audioContext) audioContext = new AudioCtor();
-        const source = audioContext.createMediaElementSource(el);
-        const gain = audioContext.createGain();
-        source.connect(gain); gain.connect(audioContext.destination);
-        audioGains[key] = gain;
-      }
-    } catch (error) { console.warn('Web Audio fallback unavailable', error); }
   }
   return el;
 }
@@ -791,6 +847,7 @@ function followAudio(dt){
   const moved=element.currentTime!==audioClock.at&&!element.seeking;audioClock.at=element.currentTime;
   audioClock.waited=moved?0:audioClock.waited+dt;
   // Wait for a sound that is loading, but never let a broken one stop playback.
+  if(element.seeking)return audioClock.waited<20?0:dt;
   if(!moved)return audioClock.waited>.1&&audioClock.waited<3?0:dt;
   const lag=source.pos-element.currentTime,rate=source.rate||1;
   return Math.abs(lag)>.06?dt-lag/rate:dt-lag/rate*.1;
@@ -1051,7 +1108,7 @@ async function waveformPeaks(m) {
     try {
       if(m.kind==='video')return await editorTool('waveform',{media_id:m.id});
       const response=await fetch(mediaUrl(m)),buffer=await response.arrayBuffer(),Ctor=window.AudioContext||window.webkitAudioContext;
-      if(!Ctor)return null;if(!audioContext)audioContext=new Ctor();const decoded=await audioContext.decodeAudioData(buffer.slice(0)),channels=Array.from({length:decoded.numberOfChannels},(_,i)=>decoded.getChannelData(i)),count=Math.max(320,Math.min(2400,Math.ceil(decoded.duration*48))),peaks=[];
+      if(!Ctor||!timelineAudioContext())return null;const decoded=await audioContext.decodeAudioData(buffer.slice(0)),channels=Array.from({length:decoded.numberOfChannels},(_,i)=>decoded.getChannelData(i)),count=Math.max(320,Math.min(2400,Math.ceil(decoded.duration*48))),peaks=[];
       for(let i=0;i<count;i++){const from=Math.floor(i*decoded.length/count),to=Math.max(from+1,Math.floor((i+1)*decoded.length/count));let peak=0;for(const data of channels)for(let p=from;p<to;p+=Math.max(1,Math.floor((to-from)/18)))peak=Math.max(peak,Math.abs(data[p]||0));peaks.push(peak);}
       return {peaks,duration:decoded.duration};
     }catch(error){console.warn('Waveform decode failed',error);return null;}

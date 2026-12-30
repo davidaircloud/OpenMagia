@@ -6802,6 +6802,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p == "/Preview":
             return self._serve_file(ROOT / "program-output.html", "text/html; charset=utf-8")
+        if p.startswith("/sound/"):
+            import sound_preview
+            project = load_project()
+            item = next((m for m in project.get("media", []) if m["id"] == p[len("/sound/"):] and m.get("src")), None)
+            source = abs_media(project, item) if item else None
+            if not source or not source.is_file():
+                self.send_error(404)
+                return
+            try:
+                return self._serve_file(sound_preview.samples(source), "application/octet-stream")
+            except ValueError:
+                self.send_error(422)
+                return
         if p.startswith("/media/") or p.startswith("/uploads/"):
             # media lives inside the active project folder
             base = proj_dir(load_project()["slug"]).resolve()

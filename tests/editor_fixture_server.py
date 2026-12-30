@@ -34,7 +34,8 @@ if os.environ.get('OPENMAGIA_TEST_SPEECH')=='1':
     server.MODEL_SOURCE_FILE=root/'sources.json';server.MODEL_REGISTRY_FILE=root/'registry.json';server._saved_model_sources={}
     for model in os.environ.get('OPENMAGIA_TEST_SPEECH_MODELS','voxcpm2,qwen3-tts').split(','):
         if model:speech_stand_in.install(speech_models.ADDONS,model,delay=1)
-    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','sine=duration=6',str(folder/'media/voice.wav')],check=True)
+    # The pitch rises steadily, so what is heard tells which moment is playing.
+    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i',"aevalsrc='0.3*sin(2*PI*(200*t+200*t*t))':s=48000:d=6",str(folder/'media/voice.wav')],check=True)
     project['media'].append({'id':'voice','name':'My voice memo','kind':'audio','source':'imported','status':'ready','src':'media/voice.wav','duration':6,'hasAudio':True,'w':0,'h':0,'transcript':{'words':[{'word':'Hello','start':1,'end':1.4},{'word':'there','start':1.5,'end':2}]}})
     import avatar_models
     from tests import avatar_stand_in
