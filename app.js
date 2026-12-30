@@ -3216,7 +3216,8 @@ async function generateMusic(){
 
 /* Speech composer. Both models share one set of fields. A setting the active model
    cannot use stays filled in, so switching models never loses it. */
-let speechBound=false,speechTranscriptFor='',speechRecordingOptions='';
+// speechVoice is the attached recording; without one the voice comes from its description.
+let speechBound=false,speechVoice={id:'',allowed:false};
 function speechModels(){return engine?.speech?.models||[];}
 function speechModelName(id){return speechModels().find(item=>item.id===id)?.name||id||'';}
 function speechModelCards(){const detail={voxcpm2:'Voice cloning, new voices and directed emotion · 30 languages','qwen3-tts':'Voice cloning and new voices · 10 languages'};return speechModels().map(item=>({id:item.id,name:item.name,type:'Speech',detail:detail[item.id]||'',available:item.ready}));}
@@ -3224,45 +3225,56 @@ function openSpeechModels(){pendingModelTab='available';setHubView('settings');}
 async function selectSpeechModel(id){await api('/api/models/select',{method:'POST',body:{kind:'speech_backend',model_id:id,role:'speech_generation'}});await refresh(true);applyGenerationType();}
 function speechRecordings(){return (state?.media||[]).filter(m=>(!m.status||m.status==='ready')&&(m.kind==='audio'||m.kind==='video'&&m.hasAudio));}
 function speechTranscriptOf(m){return (m?.transcript?.words||[]).filter(word=>word.end<=30).map(word=>String(word.word).trim()).join(' ').slice(0,1000);}
-function setSpeechRecording(id,transcript,permission){
-  syncSpeechComposer();$('#speechRecording').value=id;if($('#speechRecording').value!==id)$('#speechRecording').value='';
-  $('#speechPermission').checked=!!permission;speechTranscriptFor=$('#speechRecording').value;
-  $('#speechTranscript').value=transcript||speechTranscriptOf(mediaById(speechTranscriptFor));syncSpeechComposer();
+function setSpeechRecording(id,transcript,allowed){
+  speechVoice={id:mediaById(id)?id:'',allowed:!!allowed};
+  $('#speechTranscript').value=speechVoice.id?transcript||speechTranscriptOf(mediaById(id)):'';syncSpeechComposer();
 }
 function syncSpeechComposer(){
   bindSpeechComposer();
-  const select=$('#speechRecording'),html='<option value="">Choose from Media</option>'+speechRecordings().map(m=>'<option value="'+esc(m.id)+'">'+esc(m.name)+' · '+esc(fmtDur(m.duration))+'</option>').join('');
-  // Project polling must not rebuild an open menu.
-  if(html!==speechRecordingOptions){const keep=select.value;select.innerHTML=html;speechRecordingOptions=html;select.value=keep;if(select.value!==keep)select.value='';}
-  const active=engine?.speech?.active,recording=$('#speechVoice').value==='recording',vox=active!=='qwen3-tts',media=mediaById(select.value);
-  $('#speechRecordingRow').hidden=!recording;$('#speechTranscriptRow').hidden=!recording||!media;$('#speechDescriptionRow').hidden=recording;$('#speechAdvanced').hidden=!vox;
+  const media=mediaById(speechVoice.id),recording=!!media,vox=engine?.speech?.active!=='qwen3-tts';
+  if(!media)speechVoice={id:'',allowed:false};
+  const wrap=$('#speechVoiceChip');wrap.innerHTML='';
+  if(media){const chip=document.createElement('button');chip.type='button';chip.className='referenceChip';chip.title='Remove voice recording';chip.innerHTML='<i class="audioReferenceIcon">♫</i><span>'+esc(media.name)+'</span><b>×</b>';chip.addEventListener('click',()=>setSpeechRecording('','',false));wrap.appendChild(chip);}
+  $('#speechRecordingBtn').textContent=recording?'＋ Change voice recording':'＋ Add voice recording';
+  $('#speechTranscriptRow').hidden=!recording;$('#speechDescriptionRow').hidden=recording;$('#speechGuidanceRow').hidden=$('#speechStepsRow').hidden=!vox;
   const unused=recording&&!vox;$('#speechDelivery').disabled=unused;$('#speechDeliveryNote').hidden=!unused;
-  $('#speechDeliveryNote').textContent='Qwen3-TTS follows the tone of the recording. Switch to VoxCPM2 to direct the delivery.';
+  $('#speechDeliveryNote').textContent='The active model follows the tone of the recording instead. Your text is kept.';
   const long=media&&media.duration>30;$('#speechTranscript').disabled=!!long;
-  $('#speechTranscriptNote').textContent=long?'Only the first 30 seconds are used, with the words from Transcribe.':vox&&$('#speechDelivery').value.trim()?'VoxCPM2 uses the delivery instead of these words. Clear Delivery for the closest match.':'Adding the exact words gives a closer match.';
-  $('#speechModelBtn').textContent='▣ Models · '+(speechModelName(active)||'None');
+  $('#speechTranscriptNote').textContent=long?'Only the first 30 seconds are used, with the words from Transcribe.':vox&&$('#speechDelivery').value.trim()?'Delivery is used instead of these words. Clear Delivery for the closest match.':'Adding the exact words gives a closer match.';
+}
+function openSpeechRecordingSheet(){
+  const st={selected:speechVoice.id,allowed:speechVoice.allowed,q:'',browserFolder:''};
+  composerSheetTemplate({id:'speechRecording',mode:'source',title:'Add voice recording',subtitle:'One person speaking clearly, without music. 5 to 30 seconds works best; the first 30 seconds are used.',state:()=>st,
+    gallery:{folderAware:true,columns:3,heading:()=>'Recordings',small:s=>s.selected?'1 selected':'Choose one',items:speechRecordings,matches:(m,q)=>(m.name||'').toLowerCase().includes(q),searchPlaceholder:'Search recordings and folders',wrapId:'speechRecordingGridWrap',queryKey:'q',
+      gridHtml:(m,s)=>mediaCardHtml(m,{picked:s.selected===m.id,tag:s.selected===m.id?'Selected':m.kind==='audio'?'Audio':'Video',sub:fmtDur(m.duration)}),emptyText:(s,has)=>has?'No recordings match your search.':'Upload a recording to clone its voice.',
+      bindGrid:(box,s,ctl)=>$$('[data-media-card]',box).forEach(card=>card.addEventListener('click',()=>{if(s.selected!==card.dataset.mediaCard)s.allowed=false;s.selected=card.dataset.mediaCard;ctl.redraw();}))},
+    middleHtml:s=>'<input id="speechRecordingFile" type="file" accept="audio/*,video/*" hidden><button class="btn ghost characterUpload" id="speechRecordingUpload">＋ Upload a recording</button><label class="continuityOption"><input id="speechPermission" type="checkbox" '+(s.allowed?'checked':'')+'><span><b>This is my voice, or I have permission to use it</b></span></label>',
+    bindMiddle:(box,s,ctl)=>{$('#speechPermission').addEventListener('change',event=>{s.allowed=event.target.checked;});$('#speechRecordingUpload').addEventListener('click',()=>$('#speechRecordingFile').click());
+      $('#speechRecordingFile').addEventListener('change',async event=>{const file=event.target.files[0];if(!file)return;
+        try{const m=await api('/api/upload',{method:'POST',raw:file,headers:{'X-File-Name':encodeURIComponent(file.name),'Content-Type':'application/octet-stream'}});await refresh();if(speechRecordings().some(item=>item.id===m.id)){s.selected=m.id;s.allowed=false;}else toast('Choose a file that has sound','err');ctl.redraw();}
+        catch(error){toast(error.message,'err');}});},
+    actionsHtml:()=>'<div class="sheetActions"><button class="btn ghost" id="speechRecordingCancel">Cancel</button><button class="btn primary" id="speechRecordingApply">Use this voice</button></div>',
+    bindActions:(box,s,ctl)=>{$('#speechRecordingCancel').addEventListener('click',ctl.close);$('#speechRecordingApply').addEventListener('click',()=>{
+      if(!s.selected){toast('Choose a recording first','err');return;}if(!s.allowed){toast('Confirm that you can use this voice','err');$('#speechPermission').focus();return;}
+      setSpeechRecording(s.selected,s.selected===speechVoice.id?$('#speechTranscript').value:'',true);ctl.close();});}
+  });
 }
 function bindSpeechComposer(){
   if(speechBound)return;speechBound=true;
-  for(const id of ['speechVoice','speechDelivery'])$('#'+id).addEventListener('input',syncSpeechComposer);
-  $('#speechRecording').addEventListener('change',event=>setSpeechRecording(event.target.value,'',false));
-  $('#speechRandom').addEventListener('click',()=>{$('#speechSeed').value=Math.floor(Math.random()*1e9);});
+  $('#speechDelivery').addEventListener('input',syncSpeechComposer);
   $('#speechModelBtn').addEventListener('click',()=>openComposerPicker('models'));
-  $('#speechRecordingAdd').addEventListener('click',()=>$('#speechRecordingFile').click());
-  $('#speechRecordingFile').addEventListener('change',async event=>{const file=event.target.files[0],add=$('#speechRecordingAdd');event.target.value='';if(!file)return;add.disabled=true;
-    try{const m=await api('/api/upload',{method:'POST',raw:file,headers:{'X-File-Name':encodeURIComponent(file.name),'Content-Type':'application/octet-stream'}});await refresh(true);setSpeechRecording(m.id,'',false);if(!$('#speechRecording').value)toast('Choose a file that has sound','err');}
-    catch(error){toast(error.message,'err');}finally{add.disabled=false;}});
-  $('#speechTranscribe').addEventListener('click',async()=>{const id=$('#speechRecording').value,project=state.slug,button=$('#speechTranscribe');if(!id)return;button.disabled=true;
+  $('#speechRecordingBtn').addEventListener('click',openSpeechRecordingSheet);
+  $('#speechTranscribe').addEventListener('click',async()=>{const id=speechVoice.id,project=state.slug,button=$('#speechTranscribe');if(!id)return;button.disabled=true;
     try{if(!(await editorTool('speech-status')).installed){toast('Install local speech recognition from a clip’s Subtitles panel first','warn');return;}
       await watchEditorJob(await editorTool('transcribe',{media_id:id}),$('#speechTranscriptRow'));
-      if(state.slug!==project)return;await refresh(true);if($('#speechRecording').value===id){$('#speechTranscript').value=speechTranscriptOf(mediaById(id));toast('Check the words against the recording','ok');}}
+      if(state.slug!==project)return;await refresh(true);if(speechVoice.id===id){$('#speechTranscript').value=speechTranscriptOf(mediaById(id));toast('Check the words against the recording','ok');}}
     catch(error){toast(error.message,'err');}finally{button.disabled=false;}});
 }
-function speechParams(){return {speech_model:engine.speech.active,voice:$('#speechVoice').value,voice_description:$('#speechDescription').value.trim(),voice_media_id:$('#speechRecording').value,reference_text:$('#speechTranscript').value.trim(),delivery:$('#speechDelivery').value.trim(),voice_permission:$('#speechPermission').checked,guidance:+$('#speechGuidance').value||2,steps:+$('#speechSteps').value||10,seed:Number($('#speechSeed').value)||0};}
+function speechParams(){return {speech_model:engine.speech.active,voice:speechVoice.id?'recording':'description',voice_description:$('#speechDescription').value.trim(),voice_media_id:speechVoice.id,reference_text:$('#speechTranscript').value.trim(),delivery:$('#speechDelivery').value.trim(),voice_permission:speechVoice.allowed,guidance:+$('#speechGuidance').value||2,steps:+$('#speechSteps').value||10,seed:Number($('#speechSeed').value)||0};}
 function fillSpeechComposer(script,p){
-  $('#speechScript').value=script||'';$('#speechVoice').value=p.voice==='description'?'description':'recording';$('#speechDescription').value=p.voice_description||'';
+  $('#speechScript').value=script||'';$('#speechDescription').value=p.voice_description||'';
   $('#speechDelivery').value=p.delivery||'';$('#speechGuidance').value=p.guidance??2;$('#speechSteps').value=p.steps??10;$('#speechSeed').value=p.seed??42;
-  setSpeechRecording(p.voice_media_id||'',p.reference_text,p.voice_permission);
+  setSpeechRecording(p.voice==='description'?'':p.voice_media_id||'',p.reference_text,p.voice_permission);
 }
 async function runSpeechWithOtherModel(generation,other,button){
   if(!other.ready){toast('Install '+other.name+' in Models to compare','warn');openSpeechModels();return;}
@@ -3270,7 +3282,7 @@ async function runSpeechWithOtherModel(generation,other,button){
   try{
     const params=generation.params;await selectSpeechModel(other.id);
     setHubView('editor');setInspectorTab('generate');$('#genType').value='speech';applyGenerationType();fillSpeechComposer(generation.prompt,params);
-    if(params.voice!=='description'&&!$('#speechRecording').value)toast('The original recording is no longer in Media. Choose another one.','warn');
+    if(params.voice!=='description'&&!speechVoice.id)toast('The original recording is no longer in Media. Choose another one.','warn');
     else toast(other.name+' is active with the same settings. Review and generate.','ok');
     $('#genBtn').focus();
   }finally{button.disabled=false;}
@@ -3279,9 +3291,8 @@ async function generateSpeech(){
   if(generationSubmitting)return;
   const script=$('#speechScript').value.trim(),params=speechParams();
   if(!script){toast('Write the words to speak first','err');return;}
-  if(params.voice==='description'&&!params.voice_description){toast('Describe the voice first','err');return;}
-  if(params.voice==='recording'&&!params.voice_media_id){toast('Choose a voice recording first','err');return;}
-  if(params.voice==='recording'&&!params.voice_permission){toast('Confirm that you can use this voice','err');$('#speechPermission').focus();return;}
+  if(params.voice==='description'&&!params.voice_description){toast('Describe the voice or add a recording first','err');return;}
+  if(params.voice==='recording'&&!params.voice_permission){toast('Confirm that you can use this voice','err');openSpeechRecordingSheet();return;}
   generationSubmitting=true;const button=$('#genBtn');button.disabled=true;button.setAttribute('aria-busy','true');
   try{const scene=await api('/api/scenes',{method:'POST',body:{generation_type:'speech',prompt:script,character_ids:[],params}});
     await api('/api/scenes/'+scene.id+'/generate',{method:'POST',body:{}});
