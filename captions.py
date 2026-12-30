@@ -76,10 +76,11 @@ def timeline(project,include_hidden=False):
                 words=media.get(c['mediaId'],{}).get('transcript',{}).get('words',[])
                 if binding.get('word_ids'):
                     selected=[w for i,w in enumerate(words) if word_id(w,i) in binding['word_ids']]
-                    if not selected:continue
-                    word_low=min(w['start'] for w in selected);word_high=max(w['end'] for w in selected)
-                    if binding.get('source_window'):low=max(low,word_low);high=min(high,word_high)
-                    else:low,high=word_low,word_high
+                    # A new transcript has new word IDs. The caption then keeps its saved source times.
+                    if len(selected)==len(set(binding['word_ids'])):
+                        word_low=min(w['start'] for w in selected);word_high=max(w['end'] for w in selected)
+                        if binding.get('source_window'):low=max(low,word_low);high=min(high,word_high)
+                        else:low,high=word_low,word_high
                 low=max(low,c['in']);high=min(high,c['out'])
                 if high<=low:continue
                 out.append({**copy.deepcopy(cue),'style':style,'start':c['start']+speed_map.timeline_time(c,low),'end':c['start']+speed_map.timeline_time(c,high),'track_id':track['id'],'track_name':track.get('name','Captions'),'owner_clip_id':c['id']})

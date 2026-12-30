@@ -102,6 +102,15 @@ class Words(unittest.TestCase):
         other = {"words": self.timed("Something else entirely was said in this recording")}
         self.assertIs(generation_context.align_script(self.SCRIPT, other), other)
 
+    def test_captions_survive_a_new_transcript(self):
+        p = {"canvas": {"width": 160, "height": 90}, "media": [{"id": "m", "kind": "audio", "duration": 20, "transcript": {"words": self.timed(self.SCRIPT)}}],
+             "tracks": [{"id": "A", "kind": "audio", "clips": [{"id": "n", "mediaId": "m", "start": 2, "in": 0, "out": 15}]}]}
+        captions.create(p, ["n"]); before = [(c["text"], c["start"], c["end"]) for c in captions.timeline(p)]
+        p["media"][0]["transcript"] = {"words": [{"word": w["word"], "start": w["start"] + .01, "end": w["end"] + .01} for w in self.timed(self.SCRIPT)]}
+        self.assertEqual([(c["text"], c["start"], c["end"]) for c in captions.timeline(p)], before)
+        gone = captions.edit(p, {"action": "delete", "scope": {"cue_ids": [c["id"] for c in captions.timeline(p)]}})
+        self.assertEqual(captions.timeline(gone), [])
+
     def test_titles_are_not_speech(self):
         p = {"media": [], "tracks": [], "captionTracks": [{"id": "t", "cues": [
             {"id": "a", "text": "How AI makes video", "start": 0, "end": 2, "origin": "lesson-title"},
