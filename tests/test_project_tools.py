@@ -1,5 +1,6 @@
 import base64
 import copy
+import os
 import tempfile
 import threading
 import unittest
@@ -51,6 +52,23 @@ class ProjectToolsTests(unittest.TestCase):
         self.assertEqual(self.active, "openmagia-promo")
         self.assertEqual(self.projects["openmagia-promo"]["canvas"], {"width": 896, "height": 512})
         self.assertIn("revision", made)
+
+    def test_exports_are_found_in_projects_that_are_not_open(self):
+        self.projects["lesson"] = {"slug": "lesson", "name": "Lesson", "media": [], "tracks": []}
+        self.app.proj_dir = lambda slug: self.root / slug
+        for age, (slug, name) in enumerate((("lesson", "OpenMagia-Lesson-1-captioned.mp4"), ("lesson", "OpenMagia-Lesson-1.mp4"),
+                                            ("lesson", "gen-1.mp4"), ("demo", "OpenMagia-Demo-1.mp4"))):
+            folder = self.root / slug / "media"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(b"x")
+            os.utime(folder / name, (1000 - age, 1000 - age))
+        found = project_tools.handle(self.app, "export-list", {})["exports"]
+        self.assertEqual([item["file"] for item in found], ["OpenMagia-Lesson-1-captioned.mp4", "OpenMagia-Demo-1.mp4"])
+        self.assertTrue(Path(found[0]["path"]).is_file())
+        self.assertEqual(project_tools.handle(self.app, "export-list", {"slug": "demo"})["total"], 1)
+        self.assertEqual(self.active, "demo")
+        with self.assertRaisesRegex(ValueError, "list_projects"):
+            project_tools.handle(self.app, "export-list", {"slug": "../demo"})
 
     def test_open_project_is_confirmed(self):
         self.projects["other"] = {"slug": "other", "name": "Other", "media": [], "tracks": []}

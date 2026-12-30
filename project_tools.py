@@ -25,7 +25,31 @@ def _summary(app, row):
             "created": row.get("created")}
 
 
+def exports(app, body):
+    """Finished videos and songs on disk, in every project, without opening one."""
+    rows = app.list_projects()
+    slug = str(body.get("slug") or "")
+    if slug and not any(row["slug"] == slug for row in rows):
+        raise ValueError("No project has that slug. Call list_projects.")
+    found = []
+    for row in rows:
+        if slug and row["slug"] != slug:
+            continue
+        files = {path.stem: path for path in (app.proj_dir(row["slug"]) / "media").glob("OpenMagia-*")
+                 if path.suffix in (".mp4", ".mp3") and path.is_file()}
+        for stem, path in files.items():
+            if stem + "-captioned" in files or stem + "-subtitled" in files or stem + "-subtitled-captioned" in files:
+                continue  # an earlier step of the same export
+            stat = path.stat()
+            found.append({"project": row["slug"], "project_name": row.get("name"), "file": path.name,
+                          "path": str(path.resolve()), "bytes": stat.st_size, "exported": stat.st_mtime})
+    found.sort(key=lambda item: item["exported"], reverse=True)
+    return {"exports": found[:200], "total": len(found)}
+
+
 def handle(app, action, body):
+    if action == "export-list":
+        return exports(app, body)
     if action == "project-list":
         return {"active": app.active_slug(), "projects": [_summary(app, row) for row in app.list_projects()]}
     if action == "project-create":

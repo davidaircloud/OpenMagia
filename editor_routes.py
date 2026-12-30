@@ -30,7 +30,7 @@ def handle(handler, app, action, body):
 
 
 def _handle(handler, app, action, body):
-    if action in ('project-list','project-create','project-open'):
+    if action in ('project-list','export-list','project-create','project-open'):
         import project_tools
         return project_tools.handle(app,action,body)
     if action=='media-import':
