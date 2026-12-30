@@ -445,6 +445,15 @@ function showPicture(el,pos,rate=1,start=0){
   if(since>400&&(correcting||Math.abs(behind)>.04))pace=Math.abs(behind)>(correcting?.015:.04)?clamp(1+behind/.6,.75,1.25):1;
   if(Math.abs(el.playbackRate-rate*pace)>.005){el.playbackRate=rate*pace;el.picturePace=pace;el.picturePacedAt=now;}
 }
+// The next pictures are made ready at their first frame, so a cut never shows a blank one.
+function preparePictures(t){
+  if(!playing)return;
+  for(const tr of state.tracks)if(tr.kind==='video'&&!tr.muted)for(const c of tr.clips){
+    if(c.start<=t||c.start>t+1.5)continue;
+    const m=mediaById(c.mediaId);if(!m)continue;const el=getVideoEl(m,c.id);
+    if(el.tagName==='VIDEO'&&el.paused&&!el.seeking&&!picturesPlaying.has(el))seek(el,clipSourceTime(c,0));
+  }
+}
 function restPictures(){for(const el of Object.values(videoEls))if(el.tagName==='VIDEO'&&!el.paused&&!picturesPlaying.has(el))el.pause();picturesPlaying.clear();}
 
 /* ---------------- compositor ---------------- */
@@ -614,6 +623,8 @@ function drawContain(ctx, el, zoom, canvas) {
 }
 
 function drawFrame(t) {
+  // At the very end the last picture stays instead of black.
+  const end=timelineEnd();if(end>0&&t>=end)t=Math.max(0,end-1/48);
   const cv = $('#preview');
   if (cv.width !== state.canvas.width || cv.height !== state.canvas.height) { cv.width = state.canvas.width; cv.height = state.canvas.height; }
   // Color correction is applied inside drawClipCover while that clip's canvas
@@ -633,7 +644,7 @@ function drawFrame(t) {
   const base = vtracks.slice().reverse().find(x => x.clips.length) || null;
   if (base) drawBaseTrack(ctx, base, t);
   for (let i = vtracks.length - 1; i >= 0; i--) if (vtracks[i] !== base) drawOverlayTrack(ctx, vtracks[i], t);
-  restPictures();
+  preparePictures(t);restPictures();
   renderPreviewTransform();
   drawSubtitles(ctx,t);renderCaptionHandle();
 }
@@ -6022,7 +6033,7 @@ let captionDragSnapshot=null;
 let captionDragging=false;
 function renderCaptionHandle(){
  let handle=$('#captionDragHandle');if(!handle){handle=document.createElement('button');handle.id='captionDragHandle';handle.type='button';handle.setAttribute('aria-label','Drag caption position');handle.title='Drag to position this caption';handle.textContent='';$('#previewStage').appendChild(handle);
- handle.addEventListener('pointerdown',e=>{if(sel?.type!=='caption'||playing)return;e.preventDefault();e.stopPropagation();const cue=captionView.cues.find(c=>c.id===sel.id);if(!cue||!cue.renderedImage)return;const parent=cue.owner_clip_id&&findClip(cue.owner_clip_id),zoom=parent?clipMotion(parent,playTime-parent.start).zoom:1;captionDragSnapshot={id:cue.id,image:cue.renderedImage,x:cue.style.x,y:cue.style.y,zoom};const r=$('#preview').getBoundingClientRect(),x=cue.style.x,y=cue.style.y,startX=e.clientX,startY=e.clientY;captionDragging=true;inspectorControlActive=true;
+ handle.addEventListener('pointerdown',e=>{if(sel?.type!=='caption'||playing)return;e.preventDefault();e.stopPropagation();const cue=captionView.cues.find(c=>c.id===sel.id);if(!cue||!cue.renderedImage)return;const parent=cue.owner_clip_id&&findClip(cue.owner_clip_id),zoom=parent&&!(parent.lessonPresenter&&['transcript','lyrics'].includes(cue.origin))?clipMotion(parent,playTime-parent.start).zoom:1;captionDragSnapshot={id:cue.id,image:cue.renderedImage,x:cue.style.x,y:cue.style.y,zoom};const r=$('#preview').getBoundingClientRect(),x=cue.style.x,y=cue.style.y,startX=e.clientX,startY=e.clientY;captionDragging=true;inspectorControlActive=true;
  const move=ev=>{cue.style={...cue.style,x:clamp(x+(ev.clientX-startX)/r.width*100/zoom,0,100),y:clamp(y+(ev.clientY-startY)/r.height*100/zoom,0,100)};drawNow();};
  const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);captionDragging=false;inspectorControlActive=false;captionEdit({action:'style',scope:{cue_ids:[cue.id]},style:{x:cue.style.x,y:cue.style.y}}).finally(()=>{captionDragSnapshot=null;drawNow();}).catch(e=>toast(e.message,'err'));};window.addEventListener('pointermove',move);window.addEventListener('pointerup',up,{once:true});
  });}

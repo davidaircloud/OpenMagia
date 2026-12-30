@@ -135,7 +135,7 @@ class TimelineCompositionTests(unittest.TestCase):
         }
         commands = []
 
-        def fake_render(clip, media, canvas, outdir, mode="cover"):
+        def fake_render(clip, media, canvas, outdir, mode="cover", frames=None):
             target = Path(outdir) / (clip["id"] + ".mp4")
             target.touch()
             return target

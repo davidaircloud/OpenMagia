@@ -147,7 +147,7 @@ def create(project,clip_ids,mode='transcript',text='',display='phrase',append=Fa
             layer_style=layer_style or lesson_layout.caption_style(project)
             words=m.get('transcript',{}).get('words',[])
             for i,w in enumerate(words):w.setdefault('id',word_id(w,i))
-            eligible=[(i,w) for i,w in enumerate(words) if w['start']<c['out'] and w['end']>c['in']]
+            eligible=[(i,w) for i,w in enumerate(words) if c['in']<=(w['start']+w['end'])/2<c['out']]
             if not eligible:raise ValueError('Generate or align source word timestamps first, then create editable captions')
             for chunk in ([[item] for item in eligible] if display=='word' else phrases(eligible)):
                 groups.append({'text':' '.join(x['word'] for _,x in chunk),'low':chunk[0][1]['start'],'high':chunk[-1][1]['end'],'ids':[word_id(x,j) for j,x in chunk]})
@@ -237,7 +237,11 @@ def edit(project,body):
                 if cue['id'] not in ids or not cue.get('binding'):
                     cues.append(cue)
                     continue
-                placed=[row for row in resolved if row['id']==cue['id']]
+                placed=[]
+                for row in (row for row in resolved if row['id']==cue['id']):
+                    # A cut inside a caption shows it on both sides; it stays one caption.
+                    if placed and row['start']-placed[-1]['end']<.06:placed[-1]={**placed[-1],'end':max(placed[-1]['end'],row['end'])}
+                    else:placed.append(row)
                 if not placed:
                     cues.append(cue)
                     continue
@@ -341,7 +345,8 @@ def frame_items(project,cues,time):
                     elapsed=time-clip['start']
                     opacity*=max(0,min(1,(duration-elapsed)/seconds if effect.get('edge')=='end' else elapsed/seconds))
         item={'text':cue['text'],'style':{**cue['style'],'opacity':1 if owner else opacity}}
-        if owner:
+        # What a lesson's presenter says is read on the whole picture, not inside the corner circle.
+        if owner and not (owner[1].get('lessonPresenter') and cue.get('origin') in ('transcript','lyrics')):
             import caption_group
             item['group']=caption_group.motion(owner[1],time)
             item['parent_filters']=caption_group.filters(owner[1],project['canvas'],time)

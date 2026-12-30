@@ -413,7 +413,19 @@ def transition_handle(clip, media, seconds):
     return tail
 
 
-def render_video_pre(clip, media, canvas, outdir, mode="cover"):
+def _frame(seconds):
+    return math.floor(float(seconds) * FPS + .5)
+
+
+def clip_frames(clip, until=None):
+    """Whole frames from this clip's start to its end, or to the clip that follows it.
+
+    Counting on the timeline, not per clip, keeps rounding from opening a gap at a cut."""
+    start = float(clip.get("start", 0))
+    return max(1, _frame(start + _clip_dur(clip) if until is None else until) - _frame(start))
+
+
+def render_video_pre(clip, media, canvas, outdir, mode="cover", frames=None):
     """Render one video-track clip to a normalized intermediate mp4.
 
     mode "cover"   (base track): fill the canvas, zoom scales up + crops center.
@@ -426,18 +438,22 @@ def render_video_pre(clip, media, canvas, outdir, mode="cover"):
     W, H = canvas["width"], canvas["height"]
     zoom = max(0.1, float(clip.get("zoom", 1.0)))
     src = media["src"]
+    frames = frames or clip_frames(clip)
+    # Some FFmpeg versions drop the last frame when the rate changes after scaling.
+    # The clip gets exactly its own frames; a missing one repeats its last picture.
+    exact = [f"tpad=stop_mode=clone:stop_duration={max(1.0, frames / FPS):.3f}", f"trim=end_frame={frames}", "setpts=PTS-STARTPTS"]
     clip = {**clip, "_transfer": media.get("color_transfer")}
 
     if mode == "contain":
         # PiP: width scales with zoom, height keeps aspect (even dimension)
         scale = f"scale=w='ceil(iw*max({W}/iw,{H}/ih)*{zoom:.9f}/2)*2':h='ceil(ih*max({W}/iw,{H}/ih)*{zoom:.9f}/2)*2'"
-        tail = [f"fps={FPS}", "setsar=1", "format=yuv420p"]
+        tail = ["setsar=1", "format=yuv420p", *exact]
     else:
         # First make the plain cover frame, then apply the user's zoom to that
         # frame. Scaling and cropping at the same enlarged size cancels zoom;
         # this order matches the browser canvas compositor instead.
         scale = ",".join(_cover_vf(zoom, canvas))
-        tail = [f"fps={FPS}", "setsar=1", "format=yuv420p"]
+        tail = ["setsar=1", "format=yuv420p", *exact]
 
     if _is_image(src):
         mvf = (_transform_keyframe_vf(clip, canvas, still=True) or _image_motion_vf(clip, canvas)) if mode == "cover" else None
@@ -456,7 +472,7 @@ def render_video_pre(clip, media, canvas, outdir, mode="cover"):
                    "-pix_fmt", "yuv420p", str(out)]
     else:
         keyframe_vf = _transform_keyframe_vf(clip, canvas) if mode == "cover" else None
-        vf = [f"trim=start={clip['in']:.3f}:end={clip['out']:.3f}", "setpts=PTS-STARTPTS", speed_map.video_filter(clip)] + (
+        vf = [f"trim=start={clip['in']:.3f}:end={clip['out']:.3f}", "setpts=PTS-STARTPTS", speed_map.video_filter(clip), f"fps={FPS}"] + (
               keyframe_vf if keyframe_vf else [scale]) + _color_vf(clip) + _blur_vf(clip) + (
               _position_vf(clip, canvas) if mode == "cover" else []) + (
               _base_mask_vf(clip, canvas) if mode == "cover" else []) + tail
@@ -479,7 +495,7 @@ def render_video_pre(clip, media, canvas, outdir, mode="cover"):
         out.unlink(missing_ok=True)
         if not extract_frame(src, held, clip.get("in", 0)):
             raise RuntimeError("pre-render video failed: the selected time range contains no decodable frame")
-        return render_video_pre(clip, {**media, "src": str(held)}, canvas, outdir, mode=mode)
+        return render_video_pre(clip, {**media, "src": str(held)}, canvas, outdir, mode=mode, frames=frames)
     return out
 
 
@@ -744,10 +760,14 @@ def export_project(project, root):
                 render_video_pre(tail,media[outgoing["mediaId"]],canvas,pre)
                 handles[outgoing["id"]]=tail
     # Pre-render every clip.
+    lengths = {}
     for t in vtracks:
-        for c in t["clips"]:
+        placed = sorted(t["clips"], key=lambda c: c["start"])
+        for c, following in zip(placed, placed[1:] + [None]):
+            touching = following and abs(c["start"] + _clip_dur(c) - following["start"]) < .05
+            lengths[c["id"]] = clip_frames(c, following["start"] if touching else None)
             render_video_pre(c, media[c["mediaId"]], canvas, pre,
-                             mode="cover" if t is base else "contain")
+                             mode="cover" if t is base else "contain", frames=lengths[c["id"]])
     for t in atracks:
         for c in t["clips"]:
             m = media[c["mediaId"]]
@@ -767,8 +787,7 @@ def export_project(project, root):
     # real transitions. Offsets are driven from the ACTUAL pre-rendered
     # durations (frame-quantized) and kept safely inside the running stream.
     base_clips = sorted(base["clips"], key=lambda c: c["start"])
-    base_durs = [probe(pre / f"{c['id']}.mp4")["duration"] or _clip_dur(c)
-                 for c in base_clips]
+    base_durs = [lengths[c["id"]] / FPS for c in base_clips]
     prev = None
     combined = 0.0
     for i, c in enumerate(base_clips):
@@ -790,8 +809,8 @@ def export_project(project, root):
             fc.append(f"{norm}{hn}concat=n=2:v=1:a=0{extended}")
             norm=extended
         if prev is None:
-            initial_gap = max(0.0, float(c["start"]))
-            if initial_gap > 1.0 / FPS:
+            initial_gap = _frame(c["start"]) / FPS
+            if initial_gap > 0:
                 gap = f"[bgap{i}]"
                 out = f"[v{i}]"
                 fc.append(f"color=c=black:s={canvas['width']}x{canvas['height']}:r={FPS}:d={initial_gap:.6f},format=gbrp{gap}")
@@ -808,8 +827,8 @@ def export_project(project, root):
         tdur = float(tr.get("dur", TRANSITIONS.get(ttype, TRANSITIONS["cut"])[1]))
         out = f"[v{i}]"
         if ttype == "cut" or tdur <= 0 or not adjacent:
-            gap_seconds = max(0.0, float(c["start"]) - combined)
-            if gap_seconds > 1.0 / FPS:
+            gap_seconds = max(0.0, (_frame(c["start"]) - _frame(combined)) / FPS)
+            if gap_seconds > 0:
                 gap = f"[bgap{i}]"
                 filled = f"[vfill{i}]"
                 fc.append(f"color=c=black:s={canvas['width']}x{canvas['height']}:r={FPS}:d={gap_seconds:.6f},format=gbrp{gap}")
@@ -823,7 +842,7 @@ def export_project(project, root):
             # Source handles continue outgoing motion. Pad only after handles end;
             # xfade trims the padding at the authored incoming endpoint.
             tdur = min(tdur, _clip_dur(c))
-            offset = float(c["start"])
+            offset = _frame(c["start"]) / FPS
             held = f"[hold{i}]"
             fc.append(f"{prev}tpad=stop_mode=clone:stop_duration={tdur+1/FPS:.9f},fps={FPS},settb=1/{FPS}{held}")
             fc.append(f"{held}{norm}xfade={_join_transition(ttype)}:duration={tdur:.9f}:offset={offset:.9f}{out}")
@@ -846,9 +865,8 @@ def export_project(project, root):
             continue
         for c in sorted(t["clips"], key=lambda c: c["start"]):
             idx = add_input(pre / f"{c['id']}.mp4")
-            a = c["start"]
-            clip_dur = _clip_dur(c)
-            b = c["start"] + clip_dur
+            first = _frame(c["start"])
+            last = first + lengths[c["id"]] - 1
             out = f"[o{c['id']}]"
             overlay_in = f"[ov{c['id']}]"
             W, H = canvas["width"], canvas["height"]
@@ -865,13 +883,13 @@ def export_project(project, root):
                     "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*(" + mask_condition + ")'")
             overlay_filters.append("format=yuva420p")
             overlay_filters += _edge_vf(c, "start", alpha=True) + _edge_vf(c, "end", alpha=True)
-            overlay_filters.append(f"setpts=PTS-STARTPTS+{a:.6f}/TB")
+            overlay_filters.append(f"setpts=PTS-STARTPTS+{first / FPS:.6f}/TB")
             fc.append(f"[{idx}:v]{','.join(overlay_filters)}{overlay_in}")
             pos = c.get("position") or {}
             x = float(pos.get("x", 0) or 0) / 100.0
             y = float(pos.get("y", 0) or 0) / 100.0
             fc.append(f"{cur}{overlay_in}overlay=x=0:y=0:"
-                      f"enable='between(t,{a:.3f},{b:.3f})':shortest=0{out}")
+                      f"enable='between(n,{first},{last})':shortest=0{out}")
             cur = out
     fc.append(f"{cur}fps={FPS}:start_time=0,tpad=stop_mode=clone:stop_duration=1,trim=duration={math.ceil(total*FPS)/FPS:.9f},settb=1/{FPS},setpts=N[videoFinal]")
     video_out = "[videoFinal]"

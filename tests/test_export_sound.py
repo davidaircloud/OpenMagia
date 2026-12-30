@@ -78,6 +78,37 @@ class ExportedVoice(unittest.TestCase):
         self.assertIn("Hello there.", editor_service.subtitle_text(self.p))
 
 
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+class Cuts(unittest.TestCase):
+    def test_no_black_frame_at_any_cut(self):
+        """Clips off the frame grid, a still, a changed speed and a 25 fps overlay."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder); (root / "media").mkdir()
+            make = lambda *args: subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", *args], check=True)
+            make("color=white:s=160x90:r=25:d=6", "-c:v", "libx264", str(root / "media/film.mp4"))
+            make("color=white:s=160x90:r=30:d=6", "-c:v", "libx264", str(root / "media/fast.mp4"))
+            make("color=white:s=160x90", "-frames:v", "1", str(root / "media/still.png"))
+            clips, at = [], 0
+            for n, (media, length, extra) in enumerate([("film", 1.13, {}), ("still", .77, {}), ("fast", 1.31, {"speed": {"start": 1.5, "end": 1.5}}),
+                                                        ("film", .53, {"zoom": 1.2, "transition": {"type": "dissolve", "dur": .3}}), ("fast", .91, {"in": 1.017})]):
+                low = extra.pop("in", 0); rate = extra.get("speed", {}).get("start", 1)
+                clips.append({"id": f"c{n}", "mediaId": media, "start": at, "in": low, "out": low + length * rate, "zoom": 1, **extra}); at += length
+            over = [{"id": "o1", "mediaId": "film", "start": .4, "in": 0, "out": .83, "zoom": 1}, {"id": "o2", "mediaId": "fast", "start": 1.23, "in": 0, "out": 1.01, "zoom": 1}]
+            kinds = {"film": "mp4", "fast": "mp4", "still": "png"}
+            p = {"name": "Cuts", "canvas": {"width": 160, "height": 90},
+                 "media": [{"id": k, "src": f"media/{k}.{v}", "kind": "image" if v == "png" else "video", "duration": 6, "hasAudio": False} for k, v in kinds.items()],
+                 "tracks": [{"id": "V2", "kind": "video", "clips": over}, {"id": "V1", "kind": "video", "clips": clips}]}
+            for tracks in (p["tracks"], p["tracks"][1:]):
+                out = root / nle.export_project({**p, "tracks": copy.deepcopy(tracks)}, root).lstrip("/")
+                raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-vf", "scale=1:1:flags=area", "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+                self.assertEqual(len(raw), math.ceil(at * nle.FPS))
+                self.assertGreater(min(raw), 225, [n for n, level in enumerate(raw) if level < 226])
+
+    def test_clip_lengths_add_up_on_the_timeline(self):
+        clips = [{"start": n * .333, "in": 0, "out": .333} for n in range(30)]
+        self.assertEqual(sum(nle.clip_frames(c) for c in clips), round(30 * .333 * nle.FPS))
+
+
 class Words(unittest.TestCase):
     SCRIPT = ("Hi, I'm Vero. Here is a video that a computer imagined, from one sentence. "
               "It starts as noise, and the model cleans it up, step by step, until a scene appears.")
@@ -110,6 +141,27 @@ class Words(unittest.TestCase):
         self.assertEqual([(c["text"], c["start"], c["end"]) for c in captions.timeline(p)], before)
         gone = captions.edit(p, {"action": "delete", "scope": {"cue_ids": [c["id"] for c in captions.timeline(p)]}})
         self.assertEqual(captions.timeline(gone), [])
+
+    def test_a_word_at_a_cut_is_captioned_once(self):
+        words = self.timed("The computer learned from many videos. It works well.")
+        clip = lambda name, low, high: {"id": name, "mediaId": "m", "start": low, "in": low, "out": high}
+        p = {"canvas": {"width": 160, "height": 90}, "media": [{"id": "m", "kind": "video", "duration": 9, "transcript": {"words": words}}],
+             "tracks": [{"id": "V", "kind": "video", "clips": [clip("a", 0, 1.1), clip("b", 1.1, 9)]}]}
+        captions.create(p, ["a", "b"])
+        self.assertEqual(" ".join(c["text"] for c in captions.timeline(p)), "The computer learned from many videos. It works well.")
+        whole = {**p, "captionTracks": [], "tracks": [{"id": "V", "kind": "video", "clips": [clip("a", 0, 9)]}]}
+        captions.create(whole, ["a"])
+        whole["tracks"][0]["clips"] = [clip("a", 0, 1.1), {**clip("b", 1.1, 9), "captionSourceId": "a"}]
+        loose = captions.edit(whole, {"action": "detach", "scope": {"all": True}})
+        self.assertEqual([c["text"] for c in captions.timeline(loose)], ["The computer learned from many videos.", "It works well."])
+
+    def test_presenter_words_stay_full_size_in_a_lesson(self):
+        cue = {"text": "Hi", "start": 0, "end": 2, "style": {}, "owner_clip_id": "a", "origin": "transcript"}
+        clip = {"id": "a", "mediaId": "m", "start": 0, "in": 0, "out": 2, "zoom": .3, "mask": {"enabled": True, "type": "circle"}}
+        p = {"canvas": {"width": 160, "height": 90}, "tracks": [{"id": "V", "kind": "video", "clips": [clip]}]}
+        self.assertIn("group", captions.frame_items(p, [cue], 1)[0])
+        clip["lessonPresenter"] = True
+        self.assertNotIn("group", captions.frame_items(p, [cue], 1)[0])
 
     def test_titles_are_not_speech(self):
         p = {"media": [], "tracks": [], "captionTracks": [{"id": "t", "cues": [

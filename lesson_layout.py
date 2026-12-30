@@ -285,7 +285,7 @@ def compose(app, project, body):
     points = [(start, start + intro, full), (start + intro, cursor, small), (cursor, start + duration, full)]
     for begin, end, framing in points:
         if end - begin > 1e-3:
-            add(above, first, presenter_source, {"start": begin, "in": begin - offset, "out": end - offset, "muted": muted, **copy.deepcopy(framing)})
+            add(above, first, presenter_source, {"start": begin, "in": begin - offset, "out": end - offset, "muted": muted, "lessonPresenter": True, **copy.deepcopy(framing)})
     if backdrop:
         # The material itself, softened, fills the space around the presenter.
         for (_, clip, _), begin, end in ((sources[0], start, start + intro), (sources[-1], cursor, start + duration)):
