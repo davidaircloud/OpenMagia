@@ -51,12 +51,18 @@ vm.runInContext(source.slice(source.indexOf('function audioSources('),source.ind
 assert.equal(mixContext.audioSources(.5)[0].gain,.25);
 // Loop carries frame overshoot and seeks every active audio clip after wrapping.
 let cleared=0,pauses=0;
-const transport=vm.createContext({programWindow:null,programOutputActive:()=>false,requestAnimationFrame:()=>1,performance:{now:()=>4250},state:{},playing:true,playTime:3.9,lastNow:4000,loop:true,timelineEnd:()=>4,activeAudioIds:{clear:()=>cleared++},pause:()=>pauses++,drawFrame(){},mirrorProgramOutput(){},updateAudio(){},updatePlayhead(){},updateTimecode(){},console});
+const transport=vm.createContext({programWindow:null,programOutputActive:()=>false,requestAnimationFrame:()=>1,performance:{now:()=>4250},state:{},playing:true,playTime:3.9,lastNow:4000,loop:true,timelineEnd:()=>4,audioSources:()=>[],activeAudioIds:{clear:()=>cleared++},pause:()=>pauses++,drawFrame(){},mirrorProgramOutput(){},updateAudio(){},updatePlayhead(){},updateTimecode(){},console});
+vm.runInContext(source.slice(source.indexOf('let audioClock=null;'),source.indexOf('/* ---------------- main loop')),transport);
 vm.runInContext(source.slice(source.indexOf('function tick()'),source.indexOf('function updatePlayhead()')),transport);
 transport.tick();
 assert.ok(Math.abs(vm.runInContext('playTime',transport)-.15)<1e-8);
 assert.equal(cleared,1);assert.equal(pauses,0);
 vm.runInContext('loop=false;playTime=3.9;lastNow=4000',transport);transport.tick();assert.equal(pauses,1);
+// A sound that has not started yet holds the playhead; once heard, the playhead follows it.
+const voice={currentTime:1,duration:9,seeking:false,ended:false,dataset:{audioKey:'v'}};
+Object.assign(transport,{mediaById:()=>({}),getAudioEl:()=>voice,activeAudioIds:new Set(['v']),audioSources:()=>[{mediaId:'v',on:true,gain:1,pos:1.4,rate:1}]});
+transport.followAudio(.05);transport.followAudio(.06);assert.equal(transport.followAudio(.05),0);
+voice.currentTime=1.05;assert.ok(Math.abs(transport.followAudio(.05)-(.05-.35))<1e-9);
 console.log('Audio isolation, fade gain and loop-boundary checks passed.');
 // Independent transform lanes compound without changing their sibling keyframes.
 const motionContext=vm.createContext({clamp:(v,a,b)=>Math.max(a,Math.min(b,v))});
