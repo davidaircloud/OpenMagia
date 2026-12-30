@@ -255,7 +255,7 @@ def gentler(fields):
     if 'zoom' in fields:fields['zoom']=1+(fields['zoom']-1)*.5
     return fields
 
-TASK_SCHEMA=obj({'action':enum('transcribe','align-lyrics','index-screen','color-preview'),'media_id':{'type':'string'},'clip_id':{'type':'string'}},('action','media_id'))
+TASK_SCHEMA=obj({'action':enum('transcribe','align-lyrics','index-screen','color-preview'),'media_id':{'type':'string'},'clip_id':{'type':'string'},'captions':{'type':'boolean','description':'Add editable phrase captions when transcription finishes'}},('action','media_id'))
 TASKS_SCHEMA={'type':'array','items':TASK_SCHEMA,'maxItems':4}
 
 

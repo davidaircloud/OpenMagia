@@ -76,6 +76,7 @@ def chat(app,project,message,body):
     if pixels:style['size']=float(pixels[1])*100/project['canvas']['height']
     cue_scope={'cue_ids':[selected_caption]} if selected_caption else {'clip_ids':targets} if scope=='selected' else {'all':True}
     if re.search(r'all (?:the )?captions|whole edit|entire edit',lower):cue_scope={'all':True}
+    cue_scope=without_titles(project,cue_scope,lower)
     if style:
         request={'project':project['slug'],'revision':editor_service.revision(project),'action':'style','scope':cue_scope,'style':style,'direction':message}
         try:return {'reply':'Here are the caption appearance changes.','suggestions':[],'mode':'guided',**propose(app,request)}
@@ -94,12 +95,24 @@ def chat(app,project,message,body):
         text_by_clip=dict(zip((clip['id'] for clip in picture),caption_copy.suggest(app,briefs)))
         request={'project':project['slug'],'revision':editor_service.revision(project),'action':'create','clip_ids':list(text_by_clip),'mode':'editorial','text':text_by_clip,'direction':message}
         return {'reply':f'Review the editable on-screen captions for {len(picture)} picture clips.','mode':'guided','suggestions':[{'label':'Use dialogue instead','message':'Add editable dialogue captions.'}],**propose(app,request)}
-    if re.search(r'(?:turn off|switch off|disable|hide)\b.*\b(?:captions?|subtitles?)',lower) and project.get('captionTracks'):
+    if re.search(r'(?:turn off|switch off|disable|hide)\b.*\b(?:captions?|subtitles?)',lower):
+        worded=[c['id'] for t,c in clips.values() if c.get('subtitles')]
+        if worded:
+            # Word subtitles live on the clip, editable captions on their own track.
+            import magia_chat
+            candidate=copy.deepcopy(project);shown=captions.selected(candidate,cue_scope)
+            for track in candidate['tracks']:
+                for clip in track['clips']:
+                    if clip['id'] in worded:clip['subtitles']=False
+            for track in candidate.get('captionTracks',[]):
+                for cue in track['cues']:
+                    if cue['id'] in shown:cue['hidden']=True
+            return {'reply':'Hide the captions. You can turn them on again.','suggestions':[],'mode':'guided','proposal':magia_chat.store_candidate(project,candidate,[{'clip':'Captions','changes':['Hide captions']}],'Hide captions',message,scope='timeline')}
         request={'project':project['slug'],'revision':editor_service.revision(project),'action':'visibility','scope':cue_scope,'hidden':True,'direction':message}
         try:return {'reply':'Hide these captions. They stay editable and you can turn them on again.','suggestions':[],'mode':'guided',**propose(app,request)}
         except ValueError as e:return {'reply':str(e)+'.' if not str(e).endswith('.') else str(e),'suggestions':[],'mode':'guided'}
     turn_on=re.search(r'(?:turn on|switch on|enable|show)\b.*\bcaptions?',lower)
-    if turn_on and any(cue.get('origin')!='manual' for track in project.get('captionTracks',[]) for cue in track['cues']):
+    if turn_on and any(cue.get('origin') not in ('manual','title','lesson-title') for track in project.get('captionTracks',[]) for cue in track['cues']):
         candidate,changed=show_all(project)
         if not changed:return {'reply':'Your captions are already on. Would you like to change how they look?','suggestions':[{'label':'Readable background','message':'Give the captions a black background and make the font bold.'}],'mode':'guided'}
         import magia_chat
@@ -107,6 +120,9 @@ def chat(app,project,message,body):
     if turn_on or re.search(r'add|create|editable|generate|apply',lower):
         media={m['id']:m for m in project['media']}
         eligible=[identifier for identifier in targets if media[clips[identifier][1]['mediaId']].get('transcript',{}).get('words')]
+        if not eligible and turn_on:
+            listening=transcribe_and_caption(app,project,message)
+            if listening:return listening
         if not eligible:return {'reply':'Generate or align word timestamps for the source first. In the Clip panel, choose Generate word subtitles, or use the song’s saved lyrics. Then create editable captions here.','suggestions':[{'label':'Generate word timestamps','message':'Generate word subtitles.'},{'label':'Use saved lyrics','message':'Use the saved song lyrics as captions.'}],'mode':'guided'}
         request={'project':project['slug'],'revision':editor_service.revision(project),'action':'create','clip_ids':eligible,'display':'word' if re.search(r'word[ -]by[ -]word|one word',lower) else 'phrase','direction':message}
         return {'reply':'Create editable caption cues from the source word timings.','mode':'guided','suggestions':[{'label':'Readable background','message':'Give the captions a black background and make the font bold.'}],**propose(app,request)}
@@ -128,7 +144,7 @@ def _spoken(project):
 
 def _title_proposal(app,project,title,message,with_captions=False):
     import lesson_layout,magia_chat
-    candidate=lesson_layout.set_title(project,title['text'],title['start'],title['end'],title.get('style'),origin='manual')
+    candidate=lesson_layout.set_title(project,title['text'],title['start'],title['end'],title.get('style'),origin='title')
     summary=[{'clip':'Title','changes':['“'+title['text']+f"” from {title['start']:.1f}s to {title['end']:.1f}s"]}];note=''
     if with_captions:
         spoken=_spoken(project)
@@ -138,9 +154,36 @@ def _title_proposal(app,project,title,message,with_captions=False):
             else:note=' Your captions are already on.'
         elif spoken:
             captions.create(candidate,spoken);summary.append({'clip':'Captions','changes':['Editable captions from the narration']})
-        else:note=' Captions need word timings first: ask me to “Generate word subtitles”, then turn on captions.'
+        else:note=' Captions need word timings first: ask me to “Turn on captions” next.'
     return {'reply':'Here is the title for you to review.'+note,'mode':'guided','suggestions':[],
             'proposal':magia_chat.store_candidate(project,candidate,summary,'Title and captions' if len(summary)>1 else 'Add title',message,scope='timeline')}
+
+
+def transcribe_and_caption(app,project,message):
+    """No word timings yet: listen first, then caption, in one reviewed step."""
+    import editor_jobs,magia_chat
+    if not hasattr(app,'ROOT') or not editor_jobs.speech_ready(app.ROOT):return None
+    media={m['id']:m for m in project['media']};spoken=[]
+    for kind in ('audio','video'):
+        for track,clip in captions.lookup(project).values():
+            item=media[clip['mediaId']];generated=item.get('generation') or {}
+            if track['kind']!=kind or track.get('muted') or clip.get('muted') or not (item.get('hasAudio') or item.get('kind')=='audio'):continue
+            if generated.get('type')=='music' or item['id'] in spoken:continue
+            spoken.append(item['id'])
+        if spoken:break
+    if not spoken or len(spoken)>4:return None
+    summary=[{'clip':media[identifier].get('name') or 'Voice','changes':['Listen to the voice, then add editable captions']} for identifier in spoken]
+    tasks=[{'action':'transcribe','media_id':identifier,'captions':True} for identifier in spoken]
+    return {'reply':'I’ll listen to the voice first, then add captions you can edit.','suggestions':[],'mode':'guided',
+            'proposal':magia_chat.store_candidate(project,copy.deepcopy(project),summary,'Captions',message,scope='timeline',tasks=tasks)}
+
+
+def without_titles(project,scope,lower):
+    """"The captions" means what is spoken. Titles change only when they are mentioned."""
+    if not scope.get('all') or re.search(r'titles?|headings?|headlines?|on.screen text|all (?:the )?text',lower):return scope
+    cues=[cue for track in project.get('captionTracks',[]) for cue in track['cues']]
+    if not any(cue.get('origin') in ('title','lesson-title') for cue in cues):return scope
+    return {'cue_ids':[cue['id'] for cue in cues if cue.get('origin') not in ('title','lesson-title')] or ['none']}
 
 
 def show_all(project):
@@ -172,7 +215,8 @@ def model_composition(app,project,message,body,decision):
             corner=value.get('corner') if value.get('corner') in lesson_layout.CORNERS else 'bottom-right'
             return {**lesson_layout.propose(app,project,{'title':text,'corner':corner,'captions':value.get('captions') is True,'direction':message}),'mode':'local'}
         number=lambda key,default:float(value[key]) if isinstance(value.get(key),(int,float)) and not isinstance(value.get(key),bool) else default
-        start=max(0,number('start',0));end=number('end',start+3)
+        start=max(0,number('start',0));end=number('end',start+3);around=lesson_layout.moment(message.replace(text,' ') if text else message,project)
+        if around:start,end=around
         if not text or end<=start:return {'reply':'What should the title say? For example: Add a title that says “How it works” for the first 3 seconds.','mode':'local','suggestions':[]}
         return {**_title_proposal(app,project,{'text':text,'start':start,'end':end},message),'mode':'local'}
     except ValueError as error:return {'reply':str(error),'mode':'local','suggestions':[]}

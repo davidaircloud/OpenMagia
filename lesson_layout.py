@@ -12,7 +12,9 @@ import editor_service
 import speed_map
 
 CORNERS = {"top-left": (-1, -1), "top-right": (1, -1), "bottom-left": (-1, 1), "bottom-right": (1, 1)}
-_STYLED = ("zoom", "position", "motion", "keyframes", "transformLayers", "mask", "transition", "audioFade", "audioClipId")
+GENERIC = {"the", "and", "clip", "clips", "video", "videos", "image", "images", "picture", "photo", "shot", "scene", "avatar", "presenter",
+           "lesson", "narration", "voice", "speech", "take", "generated", "new", "alone", "color", "colour", "look", "sound", "audio", "music"}
+_STYLED = ("blur", "color", "zoom", "position", "motion", "keyframes", "transformLayers", "mask", "transition", "audioFade", "audioClipId")
 _NOUN = r"(?:lessons?|explainers?|educational|tutorials?|presentations?|(?:my |the )?(?:presenter|avatar|teacher|host|narrator)s?)"
 _REQUEST = re.compile(
     r"\b(?:compose|build|create|make|arrange|assemble|edit|turn|lay\s*out|put together|set up)\b.*\b" + _NOUN + r"\b"
@@ -46,9 +48,20 @@ def named(items, message):
     return [item for _, item in sorted(found, key=lambda pair: pair[0])]
 
 
+def telling_words(item):
+    return {word for word in re.findall(r"\w+", str(item.get("name") or "").casefold()) if len(word) > 2 and not word.isdigit()} - GENERIC
+
+
+def loosely_named(items, message):
+    """"The boat" is enough for "Paper boat" when no other item shares that word."""
+    words = set(re.findall(r"\w+", str(message or "").casefold()))
+    hits = [item for item in items if telling_words(item) & words]
+    return hits if len(hits) == 1 else []
+
+
 def _clips(project, media_id, kind="video"):
     return sorted(((track, clip) for track in project.get("tracks", []) if track["kind"] == kind
-                   for clip in track["clips"] if clip["mediaId"] == media_id), key=lambda pair: pair[1]["start"])
+                   for clip in track["clips"] if clip["mediaId"] == media_id and not clip.get("lessonBackdrop")), key=lambda pair: pair[1]["start"])
 
 
 def choose_presenter(project, media, identifier, message):
@@ -71,7 +84,7 @@ def choose_material(project, media, presenter, identifiers, message):
         return items
     portrait = ((presenter.get("generation") or {}).get("params") or {}).get("image_media_id")
     choices = [item for item in media.values() if ready(item) and item["id"] not in (presenter["id"], portrait) and not is_avatar(item)]
-    asked = named(choices, message)
+    asked = named(choices, message) or loosely_named(choices, message)
     if asked:
         return asked
     placed = sorted((item for item in choices if _clips(project, item["id"])), key=lambda item: _clips(project, item["id"])[0][1]["start"])
@@ -99,6 +112,30 @@ def corner_framing(source, canvas, corner):
     return {"zoom": round(zoom, 4), "position": {"x": round(100 * x / width, 3), "y": round(100 * (y + lift) / height, 3)},
             "mask": {"enabled": True, "type": "circle", "x": round(50 + 100 * x / width, 3), "y": round(50 + 100 * y / height, 3),
                      "width": round(100 * circle / width, 3), "height": round(100 * circle / height, 3), "invert": False}}
+
+
+def large_framing(source, canvas):
+    """(framing, title style, needs a backdrop) for the opening and the ending.
+
+    A presenter shaped like the canvas fills it. Any other shape is shown whole, so
+    captions stay below the face and the title gets the empty side.
+    """
+    width, height = float(canvas["width"]), float(canvas["height"])
+    w, h = float(source.get("w") or width), float(source.get("h") or height)
+    fit, cover = min(width / w, height / h), max(width / w, height / h)
+    if fit / cover > .9:
+        return full_framing(source, canvas), {"y": 10., "size": 7.}, False
+    zoom = round(fit / cover, 4)
+    if width - w * fit > 1:
+        # Beside the presenter. A narrow portrait moves in from the edge.
+        share = 100 * w * fit / width
+        x = share / 2 if share > 45 else 30.
+        left = x + share / 2
+        room = 100 - left
+        return ({"zoom": zoom, "position": {"x": round(x - 50, 3), "y": 0}},
+                {"x": round(left + room / 2, 2), "y": 45., "width": max(10., round(room - 6, 2)), "size": 9.}, True)
+    band = (100 - 100 * h * fit / height) / 2
+    return {"zoom": zoom, "position": {"x": 0, "y": 0}}, {"y": round(max(8., band / 2), 2), "size": round(min(6., max(3., band / 3)), 2)}, True
 
 
 def full_framing(source, canvas):
@@ -213,6 +250,9 @@ def compose(app, project, body):
             moved[clip["id"]] = source_id
     presenter_source = first.get("captionSourceId") or first.get("id") or uuid.uuid4().hex[:10]
     lift(placed, presenter_source)
+    for track in candidate["tracks"]:
+        track["clips"] = [clip for clip in track["clips"] if not (clip.get("lessonBackdrop")
+                          and clip["start"] < start + duration and clip["start"] + speed_map.duration(clip) > start)]
     for item in material:
         existing = _clips(candidate, item["id"])[:1]
         clip = copy.deepcopy(existing[0][1]) if existing else {"mediaId": item["id"], "in": 0., "out": float(item.get("duration") or 0)}
@@ -229,7 +269,7 @@ def compose(app, project, body):
     base, above = _lanes(candidate, start, start + duration)
 
     def add(track, template, source_id, fields):
-        clip = {key: value for key, value in template.items() if key not in _STYLED}
+        clip = {key: value for key, value in template.items() if key not in _STYLED or key == "color"}
         clip.update(id=uuid.uuid4().hex[:10], captionSourceId=source_id, transition={"type": "cut", "dur": 0.0}, **fields)
         editor_service.validate_clip(clip, media[clip["mediaId"]])
         track["clips"].append(clip)
@@ -241,14 +281,27 @@ def compose(app, project, body):
         summary.append({"clip": item.get("name") or "Clip", "changes": [f"Full screen from {cursor:.1f}s to {cursor + length:.1f}s, without its own sound"]})
         cursor += length
     muted = separate or bool(first.get("muted"))
-    full, small = full_framing(presenter, canvas), corner_framing(presenter, canvas, corner)
+    (full, title_style, backdrop), small = large_framing(presenter, canvas), corner_framing(presenter, canvas, corner)
     points = [(start, start + intro, full), (start + intro, cursor, small), (cursor, start + duration, full)]
     for begin, end, framing in points:
         if end - begin > 1e-3:
             add(above, first, presenter_source, {"start": begin, "in": begin - offset, "out": end - offset, "muted": muted, **copy.deepcopy(framing)})
-    rows = ([f"Full screen for the first {intro:.1f}s"] if intro > 1e-3 else []) + ["Small in the " + corner.replace("-", " ") + " while the material plays"]
+    if backdrop:
+        # The material itself, soft and dark, fills the space around the presenter.
+        for (_, clip, _), begin, end in ((sources[0], start, start + intro), (sources[-1], cursor, start + duration)):
+            length = speed_map.duration(clip)
+            while end - begin > .04:
+                piece = min(length, end - begin)
+                if 0 < end - begin - piece < .1:
+                    piece = max(.05, piece - .1)
+                out = clip["in"] + piece if not clip.get("speed") else speed_map.source_time(clip, piece)
+                add(base, {**clip, "color": {**(clip.get("color") or {}), "enabled": True, "exposure": -1.2, "saturation": .7}}, uuid.uuid4().hex[:10],
+                    {"start": begin, "out": out, "zoom": 1.0, "position": {"x": 0, "y": 0}, "muted": True, "subtitles": False,
+                     "blur": {"enabled": True, "amount": 30}, "lessonBackdrop": True})
+                begin += piece
+    rows = ([f"{'Large' if backdrop else 'Full screen'} for the first {intro:.1f}s"] if intro > 1e-3 else []) + ["Small in the " + corner.replace("-", " ") + " while the material plays"]
     if start + duration - cursor > 1e-3:
-        rows.append(f"Full screen again for the last {start + duration - cursor:.1f}s")
+        rows.append(f"{'Large' if backdrop else 'Full screen'} again for the last {start + duration - cursor:.1f}s")
     summary.insert(0, {"clip": presenter.get("name") or "Presenter", "changes": rows})
     for track in candidate["tracks"]:
         track["clips"].sort(key=lambda clip: clip["start"])
@@ -257,8 +310,8 @@ def compose(app, project, body):
     tasks, notes = [], []
     title = str(body.get("title") or "").strip()
     if title:
-        end = start + min(duration, max(intro, 2.))
-        candidate = set_title(candidate, title, start, end)
+        end = start + (intro if intro >= .5 else min(2., duration))
+        candidate = set_title(candidate, title, start, end, title_style)
         summary.append({"clip": "Title", "changes": [f"“{title}” from {start:.1f}s to {end:.1f}s"]})
     if body.get("captions"):
         spoken = [voice["id"]] if separate else [clip["id"] for track, clip in _clips(candidate, presenter["id"])]
@@ -271,14 +324,8 @@ def compose(app, project, body):
             captions.create(candidate, spoken)
             summary.append({"clip": "Captions", "changes": ["Editable captions from the narration"]})
         elif hasattr(app, "ROOT") and __import__("editor_jobs").speech_ready(app.ROOT):
-            for track in candidate["tracks"]:
-                for clip in track["clips"]:
-                    if clip["id"] in spoken:
-                        clip["subtitles"] = True
-            candidate["subtitle_burn_in"] = True
-            # The transcription job reads the saved project, so name only the media.
-            tasks.append({"action": "transcribe", "media_id": source["id"]})
-            summary.append({"clip": "Captions", "changes": ["Listen to the narration and show its words"]})
+            tasks.append({"action": "transcribe", "media_id": source["id"], "captions": True})
+            summary.append({"clip": "Captions", "changes": ["Listen to the narration, then add editable captions"]})
         else:
             notes.append("Captions need speech-to-text. Install it from the Captions panel, then ask me to turn on captions.")
     captions.validate(candidate)
@@ -321,11 +368,20 @@ def options(message):
 
 
 _QUOTED = r"[\"“”]([^\"“”]{1,200})[\"“”]"
+_WORDS = re.compile(r"\b[Tt]he words?\s+([A-Z0-9].*)", re.S)
 _TITLE_NOUN = r"\b(?:titles?|headings?|headlines?|on[- ]screen text|text)\b"
 
 
 def title_text(message):
     """The words of a requested title, or None."""
+    if re.search(r"\bthe words?\b", message, re.I):
+        quoted = re.search(r"\bthe words?\s*" + _QUOTED, message, re.I)
+        if quoted:
+            return quoted[1].strip(" .,") or None
+        said = _WORDS.search(message)
+        if said:
+            text = re.split(r"\s+(?:before|after|when|while|as|until|over|on|at|in|for|from)\b|[.,;\n]", said[1], maxsplit=1)[0]
+            return text.strip(" '‘’") or None
     if not re.search(_TITLE_NOUN, message, re.I):
         return None
     quoted = re.search(_TITLE_NOUN + r"[^\"“”]*" + _QUOTED, message, re.I) or re.search(_QUOTED + r"[^\"“”]*" + _TITLE_NOUN, message, re.I)
@@ -338,9 +394,30 @@ def title_text(message):
     return text.strip(" ,'‘’") or None
 
 
+def moment(message, project):
+    """(start, end) for "before the boat appears" or "while the boat plays", or None."""
+    match = re.search(r"\b(before|when|while|during|as|after)\b([^.;,]*)", message, re.I)
+    if not match:
+        return None
+    media = {item["id"]: item for item in project.get("media", [])}
+    pool = [item for item in media.values() if ready(item)]
+    items = named(pool, match[2]) or loosely_named(pool, match[2])
+    spots = [clip for item in items for _, clip in _clips(project, item["id"])]
+    if not spots:
+        return None
+    clip = min(spots, key=lambda clip: clip["start"])
+    start, end = clip["start"], clip["start"] + speed_map.duration(clip)
+    word = match[1].casefold()
+    if word == "before":
+        return (max(0., start - 3), start) if start >= .3 else None
+    if word == "after":
+        return end, end + 3
+    return start, end
+
+
 def title_request(message, project, playhead=None):
     """Turn "Add a title that says …" into timed on-screen text, or None."""
-    if not re.search(r"\b(?:add|put|show|place|write|insert|create|make|include|display|give)\b", message, re.I):
+    if not re.search(r"\b(?:add|put|show|place|write|insert|create|make|include|display|give|see|read)\b", message, re.I):
         return None
     if re.search(r"\b(?:rename|storyboard|motion|animated)\b", message, re.I):
         return None
@@ -355,10 +432,13 @@ def title_request(message, project, playhead=None):
     first = re.search(r"\bfirst\s+" + number + r"\s*s", rest, re.I)
     at = re.search(r"\bat\s+" + number + r"\s*s", rest, re.I)
     lasts = re.search(r"\bfor\s+" + number + r"\s*s", rest, re.I)
+    around = moment(rest, project)
     if window and float(window[2]) > float(window[1]):
         start, length = float(window[1]), float(window[2]) - float(window[1])
     elif first:
         length = float(first[1])
+    elif around:
+        start, length = around[0], around[1] - around[0]
     else:
         if at:
             start = float(at[1])
@@ -373,13 +453,20 @@ def title_request(message, project, playhead=None):
     return {"text": text, "start": start, "end": end, "style": {"y": y}}
 
 
+_TEACHES = re.compile(r"\b(?:talk\w*(?: \w+)? through|walk\w*(?: \w+)? through|explain\w*|present|presents|presenting|introduc\w*|teach\w*)\b", re.I)
+
+
 def chat(app, project, message, body):
-    if body.get("workspace") == "storyboard" or not _REQUEST.search(message) or _OTHER.search(message):
+    if body.get("workspace") == "storyboard" or _OTHER.search(message):
+        return None
+    words = set(re.findall(r"\w+", message.casefold()))
+    by_name = _TEACHES.search(message) and any(telling_words(item) & words for item in presenters(project))
+    if not by_name and not _REQUEST.search(message):
         return None
     if re.search(r"^\s*(?:how|what|why|which|when|can you explain)\b", message, re.I):
         return None
     layout = re.search(r"\b(?:lessons?|explainers?|educational|tutorials?|corner|picture[- ]in[- ]picture|present(?:s|ing)|explain(?:s|ing)?)\b", message, re.I)
-    if not layout:
+    if not layout and not by_name:
         return None
     if not presenters(project):
         # Without a presenter this may be a request for a whole new film.

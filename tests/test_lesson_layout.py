@@ -60,7 +60,7 @@ class Base(unittest.TestCase):
         magia_chat.handle(self.app, "chat-apply", {"project": "test", "id": result["proposal"]["id"]})
 
     def clips(self, media):
-        return sorted((c for t in self.p["tracks"] for c in t["clips"] if c["mediaId"] == media), key=lambda c: c["start"])
+        return sorted((c for t in self.p["tracks"] for c in t["clips"] if c["mediaId"] == media and not c.get("lessonBackdrop")), key=lambda c: c["start"])
 
 
 class Lessons(Base):
@@ -140,6 +140,23 @@ class Lessons(Base):
         with self.assertRaisesRegex(ValueError, "timeline changed"):
             editor_routes.handle(handler, self.app, "lesson-propose", body)
 
+    def test_words_stay_clear_of_the_face_and_backdrops_do_not_pile_up(self):
+        for _ in range(2):
+            self.apply(self.chat("Make a lesson with my presenter and a title that says “Hi”."))
+            soft = [c for t in self.p["tracks"] for c in t["clips"] if c.get("lessonBackdrop")]
+            self.assertEqual(len(soft), 2); self.assertTrue(all(c["muted"] and c["blur"]["enabled"] for c in soft))
+        framing, title, backdrop = lesson_layout.large_framing({"w": 576, "h": 576}, self.p["canvas"])
+        self.assertTrue(backdrop)
+        self.assertGreater(title["x"] - title["width"] / 2, 50 + framing["position"]["x"] + 100 * 512 / 896 / 2)
+        self.assertLessEqual(title["x"] + title["width"] / 2, 100)
+        self.assertFalse(lesson_layout.large_framing({"w": 832, "h": 480}, self.p["canvas"])[2])
+        cue = next(c for c in captions.timeline(self.p) if c["text"] == "Hi")
+        self.assertAlmostEqual(cue["end"], self.clips("boat")[0]["start"])
+
+    def test_presenter_by_name(self):
+        self.apply(self.chat("Have Vero talk us through the boat from the top left"))
+        self.assertLess(self.clips("avatar")[1]["position"]["x"], 0); self.assertLess(self.clips("avatar")[1]["position"]["y"], 0)
+
     def test_corner_stays_on_the_canvas_for_every_shape(self):
         for size in ((576, 576), (480, 832), (832, 480)):
             for canvas in ({"width": 896, "height": 512}, {"width": 512, "height": 896}):
@@ -170,6 +187,45 @@ class TitlesAndCaptions(Base):
         self.apply(self.chat("Turn on captions")); self.assertEqual(len(captions.timeline(self.p)), count)
         self.assertIn("already on", self.chat("Turn on captions")["reply"])
 
+    def test_captions_and_titles_are_separate(self):
+        self.apply(self.chat('Add a title that says "Hello" and turn on captions'))
+        self.apply(self.chat("Turn off the captions")); self.assertEqual([c["text"] for c in captions.timeline(self.p)], ["Hello"])
+        self.apply(self.chat("Turn on captions"))
+        self.apply(self.chat("Give the captions a black background"))
+        shown = {c["text"]: c["style"]["background_opacity"] for c in captions.timeline(self.p)}
+        self.assertEqual(shown.pop("Hello"), 0); self.assertEqual(set(shown.values()), {.8})
+
+    def test_word_subtitles_can_be_turned_off(self):
+        self.p["tracks"][2]["clips"][0]["subtitles"] = True
+        self.apply(self.chat("Turn off the captions")); self.assertFalse(self.clips("voice")[0:1] and self.clips("voice")[0]["subtitles"])
+
+    def test_title_timing_follows_a_named_clip(self):
+        self.p["tracks"][0]["clips"] = [{"id": "b", "mediaId": "boat", "start": 2, "in": 0, "out": 5}]
+        self.assertEqual({k: v for k, v in lesson_layout.title_request("Viewers should see the words Paper boats before the boat appears", self.p).items() if k != "style"},
+                         {"text": "Paper boats", "start": 0, "end": 2})
+        self.assertEqual(lesson_layout.moment("while the paper boat plays", self.p), (2, 7))
+        self.assertIsNone(lesson_layout.title_request("Show the words as they are spoken", self.p))
+
+    def test_fresh_narration_is_transcribed_into_phrases_and_reset_removes_them(self):
+        self.p["media"][0].pop("transcript"); self.app.ROOT = "."; before = copy.deepcopy(self.p)
+        job = {"id": "job", "status": "queued"}
+        for message in ("Turn on captions", "Make a lesson with my presenter, a title that says “Hi” and captions"):
+            with patch("editor_jobs.speech_ready", return_value=True), patch("editor_routes.handle", return_value=job) as run:
+                result = self.chat(message); self.apply(result)
+            self.assertIs(run.call_args[0][3]["captions"], True)
+            self.p["media"][0]["transcript"] = {"words": copy.deepcopy(WORDS), "job_id": "job"}
+            captions.caption_after_transcription(self.p, "voice", "job")
+            self.assertIn("Hi, I'm Vero.", [c["text"] for c in captions.timeline(self.p)])
+            magia_chat.handle(self.app, "chat-reset", {"project": "test", "id": result["proposal"]["id"]})
+            self.assertEqual(self.p["tracks"], before["tracks"]); self.assertFalse(self.p.get("captionTracks"))
+            self.assertNotIn("transcript", self.p["media"][0])
+
+    def test_a_last_word_is_not_left_alone(self):
+        words = "Here is one that a computer imagined. It starts as noise.".split()
+        self.p["media"][0]["transcript"]["words"] = [{"word": w, "start": i * .3, "end": i * .3 + .25} for i, w in enumerate(words)]
+        captions.create(self.p, ["n"])
+        self.assertEqual([c["text"] for c in captions.timeline(self.p)], ["Here is one that a computer imagined.", "It starts as noise."])
+
     def test_phrases_end_with_the_sentence(self):
         captions.create(self.p, ["n"])
         self.assertEqual([c["text"] for c in captions.timeline(self.p)], ["Hi, I'm Vero.", "A computer imagined this scene.", "It starts as noise."])
@@ -188,6 +244,18 @@ class SmallModel(Base):
             "saturation": .2, "temperature": .1, "tint": 0, "highlights": .1, "shadows": -.1}}})
         self.apply(self.chat("Make this clip a little warmer and brighter"))
         self.assertEqual(self.clips("avatar")[0]["color"], {"enabled": True, "temperature": .1, "exposure": .5})
+
+    def test_only_the_named_clip_changes(self):
+        self.p["tracks"][0]["clips"] = [{"id": "b", "mediaId": "boat", "start": 2, "in": 0, "out": 5}]
+        message = "Make the paper boat clip a little warmer and brighter, and leave Vero alone"
+        for value in (None, {"intent": "adjustments", "adjustments": {"color": {"wheels": {"shadows": {"x": .05}}, "midtones": {"x": .05}},
+                             "temperature": -.2, "saturation": .1, "input": "auto"}, "clip_ids": [], "tasks": []}):
+            self.model = None
+            if value:
+                self.answer(value)
+            before = copy.deepcopy(self.p); result = self.chat(message); self.assertNotIn("couldn’t", result["reply"]); self.apply(result)
+            color = self.clips("boat")[0]["color"]; self.assertGreater(color["temperature"], 0); self.assertGreater(color["exposure"], 0)
+            self.assertEqual(color.get("saturation", 1), 1); self.assertNotIn("color", self.clips("avatar")[0]); self.p = before
 
     def test_deliberate_color_values_are_kept(self):
         fix = lambda color, message: magia_chat.sensible_color(color, message, __import__("inspector_tools").infer_adjustments(message).get("color") or {})

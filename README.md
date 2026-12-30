@@ -261,7 +261,7 @@ that audio word for word with matching lips. If the speech is already on the tim
 the avatar is placed over it, muted, so the voice plays once.
 
 Then ask Magia: "Make a lesson where my presenter explains the paper boat clip, with a
-title that says “How AI makes video” and captions." The presenter opens full screen,
+title that says “How AI makes video” and captions." The presenter opens large,
 moves to a corner while the material plays, then returns. This layout doesn't need a
 language model, and agents can use it through `propose_lesson_layout`.
 

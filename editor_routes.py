@@ -247,6 +247,9 @@ def _handle(handler, app, action, body):
                 if job['status']=='cancelled':raise ValueError('Cancelled')
                 if not item or editor_jobs.fingerprint(app.abs_media(current,item))!=fingerprint:raise ValueError('Source changed during analysis')
                 item['transcript' if action in ('transcribe','align-lyrics') else 'visual_index']=result
+                if action=='transcribe' and body.get('captions') is True:
+                    import captions
+                    captions.caption_after_transcription(current,identifier,job['id'])
                 app.save_project(current)
             return {'media_id':identifier,'project':slug,'count':len(result.get('words',result.get('frames',[])))}
         return editor_jobs.submit('Align song lyrics' if action=='align-lyrics' else 'Transcribe' if action=='transcribe' else 'Index screen',analyze)
