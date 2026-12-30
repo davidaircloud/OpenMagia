@@ -441,7 +441,8 @@ def render_video_pre(clip, media, canvas, outdir, mode="cover", frames=None):
     frames = frames or clip_frames(clip)
     # Some FFmpeg versions drop the last frame when the rate changes after scaling.
     # The clip gets exactly its own frames; a missing one repeats its last picture.
-    exact = [f"tpad=stop_mode=clone:stop_duration={max(1.0, frames / FPS):.3f}", f"trim=end_frame={frames}", "setpts=PTS-STARTPTS"]
+    # No setpts after this: newer FFmpeg then forgets the frame rate and drops frames.
+    exact = [f"tpad=stop_mode=clone:stop_duration={max(1.0, frames / FPS):.3f}", f"trim=end_frame={frames}"]
     clip = {**clip, "_transfer": media.get("color_transfer")}
 
     if mode == "contain":
@@ -806,7 +807,8 @@ def export_project(project, root):
             tail=handles[c['id']];hi=add_input(pre / f"{tail['id']}.mp4")
             hn=f"[handle{i}]";extended=f"[extended{i}]"
             fc.append(f"[{hi}:v]fps={FPS},settb=1/{FPS},format=gbrp{hn}")
-            fc.append(f"{norm}{hn}concat=n=2:v=1:a=0{extended}")
+            # concat resets the timebase in newer FFmpeg, and xfade needs both alike.
+            fc.append(f"{norm}{hn}concat=n=2:v=1:a=0,settb=1/{FPS}{extended}")
             norm=extended
         if prev is None:
             initial_gap = _frame(c["start"]) / FPS

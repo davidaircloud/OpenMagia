@@ -104,6 +104,32 @@ class Cuts(unittest.TestCase):
                 self.assertEqual(len(raw), math.ceil(at * nle.FPS))
                 self.assertGreater(min(raw), 225, [n for n, level in enumerate(raw) if level < 226])
 
+    def off_grid(self, root):
+        """24 fps footage of 5.1667 s, used off the frame grid."""
+        (root / "media").mkdir()
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=24", "-frames:v", "124", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(root / "media/film.mp4")], check=True)
+        return {"name": "Grid", "canvas": {"width": 160, "height": 90}, "media": [{"id": "film", "src": "media/film.mp4", "kind": "video", "duration": 5.1667, "hasAudio": False}]}
+
+    def count(self, path):
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+        return len(raw)
+
+    def test_each_prepared_clip_has_its_own_frames(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder); p = self.off_grid(root); media = {**p["media"][0], "src": str(root / "media/film.mp4")}
+            for n, (start, end) in enumerate([(0, 5.18), (5.18, 8.3), (8.3, 13.48)]):
+                clip = {"id": f"c{n}", "mediaId": "film", "start": start, "in": 0, "out": end - start, "zoom": 1}
+                for mode in ("cover", "contain"):
+                    with self.subTest(clip=n, mode=mode):
+                        self.assertEqual(self.count(nle.render_video_pre(clip, media, p["canvas"], root, mode=mode)), nle.clip_frames(clip))
+
+    def test_dissolves_between_trimmed_clips_export(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder); p = self.off_grid(root); join = {"items": [{"type": "dissolve", "dur": .5, "edge": "start"}]}
+            clips = [{"id": f"c{n}", "mediaId": "film", "start": n * 2.5, "in": .5, "out": 3, "zoom": 1, **({"transition": join} if n else {})} for n in range(4)]
+            out = nle.export_project({**p, "tracks": [{"id": "V1", "kind": "video", "clips": clips}]}, root)
+            self.assertEqual(self.count(root / out.lstrip("/")), 240)
+
     def test_clip_lengths_add_up_on_the_timeline(self):
         clips = [{"start": n * .333, "in": 0, "out": .333} for n in range(30)]
         self.assertEqual(sum(nle.clip_frames(c) for c in clips), round(30 * .333 * nle.FPS))
