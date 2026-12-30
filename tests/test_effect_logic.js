@@ -39,15 +39,15 @@ assert.equal(typeof mediaContext.getVideoEl(media).events.seeked,'function');
 console.log('Repeated-media decoder isolation checks passed.');
 // Overlapping audio clips reusing one media source need distinct decoders.
 const audioContext = vm.createContext({colorPreviews:new Map(),findClip:()=>null,state:{tracks:[{clips:[{id:'a',mediaId:'shared'},{id:'b',mediaId:'shared'}]}]},audioEls:{},audioGains:{},pool:{appendChild(){}},mediaUrl:()=>'/fixture.wav',window:{},document:{createElement:()=>({dataset:{}})}});
-vm.runInContext(source.slice(source.indexOf('function getAudioEl('),source.indexOf('function setAudioGain(')),audioContext);
+vm.runInContext(source.slice(source.indexOf('function speedChanged('),source.indexOf('function setAudioGain(')),audioContext);
 const firstAudio=audioContext.getAudioEl(media,'a'),secondAudio=audioContext.getAudioEl(media,'b');
 assert.notEqual(firstAudio,secondAudio);
 assert.equal(audioContext.getAudioEl(media),firstAudio);
 assert.notEqual(firstAudio.dataset.audioKey,secondAudio.dataset.audioKey);
 // Video clip fades must scale the volume, including boosted clips.
-const mixContext=vm.createContext({state:{tracks:[{kind:'video',clips:[{id:'v',mediaId:'m',start:0,in:0,out:4,volume:.5,audioFade:{in:1}}]}]},globalMute:false,clamp:(v,a,b)=>Math.max(a,Math.min(b,v)),mediaById:()=>({kind:'video',hasAudio:true})});
+const mixContext=vm.createContext({speedChanged:()=>false,state:{tracks:[{kind:'video',clips:[{id:'v',mediaId:'m',start:0,in:0,out:4,volume:.5,audioFade:{in:1}}]}]},globalMute:false,clamp:(v,a,b)=>Math.max(a,Math.min(b,v)),mediaById:()=>({kind:'video',hasAudio:true})});
 vm.runInContext(source.slice(source.indexOf('function speedSegments('),source.indexOf('function speedField(')),mixContext);
-vm.runInContext(source.slice(source.indexOf('function audioSources('),source.indexOf('function updateAudio(')),mixContext);
+vm.runInContext(source.slice(source.indexOf('function soundPlace('),source.indexOf('function updateAudio(')),mixContext);
 assert.equal(mixContext.audioSources(.5)[0].gain,.25);
 // Loop carries frame overshoot and seeks every active audio clip after wrapping.
 let cleared=0,pauses=0;

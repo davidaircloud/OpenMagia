@@ -17,7 +17,7 @@ const assert=require('node:assert/strict');
  await page.evaluate(()=>{
   window.voiceClip=()=>state.tracks.flatMap(t=>t.clips).find(c=>c.mediaId==='voice');
   for(const t of state.tracks)for(const c of t.clips)c.muted=c.mediaId!=='voice';
-  const voice=getAudioEl(mediaById('voice'),voiceClip().id),ear=audioContext.createAnalyser();ear.fftSize=4096;audioGains[voice.dataset.audioKey].connect(ear);
+  const voice=getAudioEl(mediaById('voice'),voiceClip().id),ear=window.ear=audioContext.createAnalyser();ear.fftSize=4096;audioGains[voice.dataset.audioKey].connect(ear);
   // Silence keeps the analyser running, so it never reports samples from the last play itself.
   const silence=audioContext.createConstantSource();silence.offset.value=0;silence.connect(ear);silence.start();const mute=audioContext.createGain();mute.gain.value=0;ear.connect(mute);mute.connect(audioContext.destination);
   const data=new Float32Array(4096);window.heard=[];
@@ -40,5 +40,10 @@ const assert=require('node:assert/strict');
  slow=0;await page.evaluate(()=>play());await page.waitForTimeout(700);
  const jump=await page.evaluate(async()=>{heard.length=0;seekTo(voiceClip().start+4);await new Promise(r=>setTimeout(r,700));pause();const row=heard.at(-1);return {at:row.at,clock:row.clock};});
  console.log('jump while playing',JSON.stringify(jump));assert(jump.at>4&&Math.abs(jump.at-jump.clock)<.06);
+ // Faster by a quarter: the steadily rising pitch is kept, so it rises 1.25 times as fast.
+ const fast=await page.evaluate(async()=>{const c=voiceClip();c.speed={start:1.25,end:1.25,from:c.in,to:c.out};const rows=[],voice=getAudioEl(mediaById('voice'),c.id);audioGains[voice.dataset.audioKey].connect(ear);
+  for(let play_=0;play_<2;play_++){await new Promise(r=>setTimeout(r,300));heard.length=0;seekTo(0);play();await new Promise(r=>setTimeout(r,1800));pause();rows.push(heard.filter(r=>r.at!==null&&r.clock>.3).map(r=>Math.abs(r.clock*1.25-r.at)));}
+  delete c.speed;return rows.map(r=>({heard:r.length,worst:Math.max(...r)}));});
+ console.log('changed speed',JSON.stringify(fast));for(const row of fast){assert(row.heard>15);assert(row.worst<.12);}
  assert.deepEqual(errors,[]);await browser.close();
 })().catch(e=>{console.error(e);process.exit(1);});

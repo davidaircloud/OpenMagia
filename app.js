@@ -323,10 +323,17 @@ function getVideoEl(media,clipId) {
 // element: in Safari's engine those start late and replay the end of the last play
 // once they pass through a volume control. The object answers like a media element.
 const SOUND_RATE=48000,SOUND_SECONDS=10,soundStores={};
-function soundStore(media){
-  const url='/sound/'+encodeURIComponent(media.id)+'?v='+encodeURIComponent((state?.slug||'')+'-'+(media.asset_uid||''));
-  if(soundStores[media.id]?.url!==url)soundStores[media.id]={url,blocks:new Map(),duration:0};
-  return soundStores[media.id];
+function speedChanged(clip){const speed=clip?.speed||{};return (speed.start??1)!==1||(speed.end??speed.start??1)!==1;}
+function soundUrl(media,clip){
+  let url='/sound/'+encodeURIComponent(media.id)+'?v='+encodeURIComponent((state?.slug||'')+'-'+(media.asset_uid||''));
+  // A clip with changed speed gets its own prepared sound, with the pitch kept as in the export.
+  if(speedChanged(clip)){const speed=clip.speed;url+='&'+new URLSearchParams({in:clip.in,out:clip.out,start:speed.start??1,end:speed.end??speed.start??1,from:speed.from??clip.in,to:speed.to??clip.out});}
+  return url;
+}
+function soundStore(url){
+  const store=soundStores[url]||{url,blocks:new Map(),duration:0};delete soundStores[url];soundStores[url]=store;
+  const known=Object.keys(soundStores);if(known.length>24)delete soundStores[known[0]];
+  return store;
 }
 function soundBlock(store,index){
   if(store.blocks.has(index)){const block=store.blocks.get(index);store.blocks.delete(index);store.blocks.set(index,block);return block;}
@@ -345,8 +352,8 @@ function soundBlock(store,index){
   return block;
 }
 class TimelineSound{
-  constructor(media,context,output){
-    Object.assign(this,{dataset:{},context,output,store:soundStore(media),paused:true,seeking:false,error:null,playbackRate:1,preservesPitch:true,volume:1,run:0,nodes:new Set(),from:0,started:0});
+  constructor(media,url,context,output){
+    Object.assign(this,{dataset:{},context,output,store:soundStore(url),paused:true,seeking:false,error:null,playbackRate:1,preservesPitch:true,volume:1,run:0,nodes:new Set(),from:0,started:0});
     if(media.hasAudio)soundBlock(this.store,0).catch(error=>{this.error=error;});
   }
   get duration(){return this.store.duration;}
@@ -382,20 +389,17 @@ function timelineAudioContext(){
 function getAudioEl(media,clipId) {
   const first=((state&&state.tracks)||[]).flatMap(track=>track.clips||[]).find(clip=>clip.mediaId===media.id);
   const key=!clipId||!first||first.id===clipId?media.id:media.id+':'+clipId;
-  const clip=clipId?findClip(clipId):first,speed=clip?.speed||{};
-  // Only the browser's own player keeps the pitch while the speed changes.
-  const changed=(speed.start??1)!==1||(speed.end??1)!==1;
+  const url=soundUrl(media,clipId?findClip(clipId):first);
   let el = audioEls[key];
-  if(el&&el.changedSpeed!==changed){el.pause();el.remove();audioGains[key]?.disconnect();delete audioGains[key];delete audioEls[key];activeAudioIds.delete(key);el=null;}
+  if(el&&el.soundUrl!==url){el.pause();el.remove();audioGains[key]?.disconnect();delete audioGains[key];delete audioEls[key];activeAudioIds.delete(key);el=null;}
   if (!el) {
     let gain=null;
     try{const context=timelineAudioContext();if(context){gain=context.createGain();gain.connect(context.destination);audioGains[key]=gain;}}catch(error){console.warn('Web Audio unavailable',error);}
-    if(gain&&!changed)el=new TimelineSound(media,audioContext,gain);
+    if(gain)el=new TimelineSound(media,url,audioContext,gain);
     else{
       el=document.createElement('audio');el.preload='auto';el.src=mediaUrl(media);el.muted=false;el.playsInline=true;pool.appendChild(el);
-      try{if(gain)audioContext.createMediaElementSource(el).connect(gain);}catch(error){console.warn('Web Audio fallback unavailable',error);}
     }
-    el.changedSpeed=changed;
+    el.soundUrl=url;
     el.dataset.mediaId=media.id;el.dataset.audioKey=key;el.dataset.clipId=clipId||first?.id||'';
     audioEls[key] = el;
   }
@@ -410,7 +414,9 @@ function setAudioGain(mediaId, value) {
 }
 function seek(el, pos) {
   if (el.tagName === 'Img') return;
-  if (el.readyState >= 1 && isFinite(pos) && Math.abs(el.currentTime - pos) > 0.04) { try { el.currentTime = pos; } catch (e) {} }
+  // Paused, the exact frame under the playhead is shown.
+  if(el.duration)pos=Math.min(pos,el.duration);
+  if (el.readyState >= 1 && isFinite(pos) && Math.abs(el.currentTime - pos) > (playing ? 0.04 : 0.01)) { try { el.currentTime = pos; } catch (e) {} }
 }
 
 // While the timeline plays, the picture plays too. Seeking a paused video for every
@@ -427,14 +433,17 @@ function showPicture(el,pos,rate=1,start=0){
   if(el.readyState<1||el.seeking)return;
   if(el.paused){
     if(el.ended||(el.duration&&wanted>=el.duration-.02)){seek(el,wanted);return;}
-    seek(el,wanted);el.playbackRate=rate;el.pictureSeekedAt=performance.now();
+    seek(el,wanted);if(el.playbackRate!==rate)el.playbackRate=rate;el.picturePace=1;el.pictureSeekedAt=el.picturePacedAt=performance.now();
     el.play()?.catch(error=>{if(error.name!=='AbortError')el.dataset.seekOnly='true';});return;
   }
   const behind=wanted-el.currentTime,now=performance.now();
   if(Math.abs(behind)>.3&&now-(el.pictureSeekedAt||0)>1000){el.pictureSeekedAt=now;try{el.currentTime=wanted;}catch(_){}return;}
-  // Small differences are caught up by playing slightly faster or slower.
-  const pace=rate*(Math.abs(behind)>.012?clamp(1+behind*2.5,.7,1.4):1);
-  if(Math.abs(el.playbackRate-pace)>.01)el.playbackRate=pace;
+  // A real lag is caught up by playing slightly faster or slower. Every change of
+  // speed costs Safari some playing time, so there are few and none for small errors.
+  const correcting=Math.abs((el.picturePace||1)-1)>.001,since=now-(el.picturePacedAt||0);
+  let pace=el.picturePace||1;
+  if(since>400&&(correcting||Math.abs(behind)>.04))pace=Math.abs(behind)>(correcting?.015:.04)?clamp(1+behind/.6,.75,1.25):1;
+  if(Math.abs(el.playbackRate-rate*pace)>.005){el.playbackRate=rate*pace;el.picturePace=pace;el.picturePacedAt=now;}
 }
 function restPictures(){for(const el of Object.values(videoEls))if(el.tagName==='VIDEO'&&!el.paused&&!picturesPlaying.has(el))el.pause();picturesPlaying.clear();}
 
@@ -770,6 +779,8 @@ function drawOverlayTrack(ctx,tr,t){
 }
 
 /* ---------------- audio ---------------- */
+// A prepared clip with changed speed already runs at timeline speed.
+function soundPlace(c,localT){return speedChanged(c)&&timelineAudioContext()?{pos:localT,rate:1}:{pos:clipSourceTime(c,localT),rate:clipRate(c,localT)};}
 function audioSources(t) {
   const out = [];
   const vtracks = state.tracks.filter(x => x.kind === 'video');
@@ -788,7 +799,7 @@ function audioSources(t) {
       if(fadeOut>0)gain=Math.min(gain,(d-localT)/fadeOut);
       gain*=clamp(Number.isFinite(+c.volume)?+c.volume:1,0,2);
       const on = !globalMute && !tr.muted && !c.muted && !c.detached;
-      out.push({ clipId:c.id, mediaId: c.mediaId, pos: clipSourceTime(c,localT), rate:clipRate(c,localT), gain, on });
+      out.push({ clipId:c.id, mediaId: c.mediaId, ...soundPlace(c,localT), gain, on });
     }
   }
   for (const tr of state.tracks.filter(x => x.kind === 'audio')) {
@@ -799,7 +810,7 @@ function audioSources(t) {
       let gain=1;if(fadeIn>0)gain=Math.min(gain,localT/fadeIn);if(fadeOut>0)gain=Math.min(gain,(d-localT)/fadeOut);
       gain*=clamp(Number.isFinite(+c.volume)?+c.volume:1,0,2);
       const on = !globalMute && !tr.muted && !c.muted;
-      out.push({ clipId:c.id, mediaId: c.mediaId, pos: clipSourceTime(c,localT), rate:clipRate(c,localT), gain, on });
+      out.push({ clipId:c.id, mediaId: c.mediaId, ...soundPlace(c,localT), gain, on });
     }
   }
   return out;

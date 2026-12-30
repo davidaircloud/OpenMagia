@@ -38,6 +38,18 @@ class SoundPreview(unittest.TestCase):
             sound_preview.samples(self.make("quiet.mp4", "-f", "lavfi", "-i", "color=black:s=64x64:d=1"))
         self.assertEqual(list(sound_preview.folder().glob("*.part")), [])
 
+    def test_changed_speed_keeps_the_pitch_and_the_timeline_length(self):
+        voice = self.make("voice.wav", "-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000:duration=3")
+        values = {"in": "0.5", "out": "2.5", "start": "1.25", "end": "1.25", "from": "0.5", "to": "2.5"}
+        data = array.array("h", sound_preview.retimed(voice, values).read_bytes())[::2]
+        self.assertAlmostEqual(len(data) / 48000, 1.6, delta=.01)
+        middle = data[12000:60000]; crossings = sum(a < 0 <= b for a, b in zip(middle, middle[1:]))
+        self.assertAlmostEqual(crossings, 300, delta=6)
+        ramp = sound_preview.retimed(voice, {**values, "end": "2"})
+        self.assertNotEqual(ramp, sound_preview.retimed(voice, values))
+        with self.assertRaises(ValueError):
+            sound_preview.retimed(voice, {**values, "start": "90"})
+
     def test_oldest_prepared_sounds_are_removed_first(self):
         import os
         files = [sound_preview.folder() / f"{n}.pcm" for n in range(3)]

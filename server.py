@@ -6811,8 +6811,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             try:
-                return self._serve_file(sound_preview.samples(source), "application/octet-stream")
-            except ValueError:
+                query = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
+                ready = sound_preview.retimed(source, query) if "start" in query else sound_preview.samples(source)
+                return self._serve_file(ready, "application/octet-stream")
+            except (ValueError, KeyError):
                 self.send_error(422)
                 return
         if p.startswith("/media/") or p.startswith("/uploads/"):
