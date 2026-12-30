@@ -731,20 +731,43 @@ function updateAudio(t) {
     const a = getAudioEl(m,s.clipId),key=a.dataset.audioKey;
     setAudioGain(key, s.on ? s.gain : 0);
     a.playbackRate=s.rate||1;a.preservesPitch=true;
-    if(playing&&Math.abs(a.currentTime-s.pos)>.18){try{a.currentTime=s.pos;}catch(_){}}
     if (playing) {
       active.add(key);
       // Once started, let the media element's native audio clock run freely.
-      // Re-seeking after a slow canvas/UI frame makes Safari decode again and
-      // produces audible stutters. Explicit timeline seeks clear the set.
+      // Re-seeking a sound that lags makes it lag again, so on a busy computer
+      // the same syllable repeats. Explicit timeline seeks clear the set.
       if (!activeAudioIds.has(key)) {
         try { a.currentTime = s.pos; } catch (e) {}
+        audioSeekedAt[key]=performance.now();
+      }else if(key!==audioClock?.key&&!a.seeking&&Math.abs(a.currentTime-s.pos)>.25&&performance.now()-(audioSeekedAt[key]||0)>2000){
+        // A second sound that slipped is moved back once, never on every frame.
+        try{a.currentTime=s.pos;}catch(_){}
+        audioSeekedAt[key]=performance.now();
       }
       if (a.paused) a.play().catch(() => {});
     } else if (!a.paused) a.pause();
   }
   if (playing) for (const id in audioEls) if (!active.has(id) && !audioEls[id].paused) audioEls[id].pause();
   activeAudioIds = playing ? active : new Set();
+}
+
+// The picture follows the sound. The first audible clip is the clock, so a slow
+// start or a busy computer delays the playhead instead of repeating the sound.
+const audioSeekedAt={};let audioClock=null;
+function followAudio(dt){
+  const heard=audioSources(playTime).filter(s=>s.on&&s.gain>0);
+  let source=null,element=null;
+  for(const s of heard){const m=mediaById(s.mediaId),a=m&&getAudioEl(m,s.clipId);if(!a||a.error||!activeAudioIds.has(a.dataset.audioKey))continue;if(!element||a.dataset.audioKey===audioClock?.key){source=s;element=a;}}
+  if(!element){audioClock=null;return dt;}
+  const key=element.dataset.audioKey;
+  if(audioClock?.key!==key)audioClock={key,at:element.currentTime,waited:0};
+  if(element.ended||(element.duration&&source.pos>=element.duration-.05))return dt;
+  const moved=element.currentTime!==audioClock.at&&!element.seeking;audioClock.at=element.currentTime;
+  audioClock.waited=moved?0:audioClock.waited+dt;
+  // Wait for a sound that is loading, but never let a broken one stop playback.
+  if(!moved)return audioClock.waited>.1&&audioClock.waited<3?0:dt;
+  const lag=source.pos-element.currentTime,rate=source.rate||1;
+  return Math.abs(lag)>.06?dt-lag/rate:dt;
 }
 
 /* ---------------- main loop ---------------- */
@@ -757,7 +780,7 @@ function tick() {
   if (!state) return;
   try {
     if (playing) {
-      playTime += dt;
+      playTime = Math.max(0, playTime + followAudio(dt));
       const total = timelineEnd();
       if (playTime >= total) { if (loop && total > 0) { playTime %= total; activeAudioIds.clear(); } else { playTime = total; pause(); } }
     }
@@ -816,7 +839,6 @@ function unlockAudio() {
     const a = getAudioEl(m,s.clipId),key=a.dataset.audioKey;
     setAudioGain(key, s.on ? s.gain : 0);
     a.playbackRate=s.rate||1;a.preservesPitch=true;
-    if(playing&&Math.abs(a.currentTime-s.pos)>.18){try{a.currentTime=s.pos;}catch(_){}}
     try { a.currentTime = s.pos; } catch (e) {}
     if (s.on) { activeAudioIds.add(key); const pr = a.play(); if (pr) pr.catch(() => {}); }
     else if (!a.paused) a.pause();
@@ -1560,6 +1582,11 @@ function onLaneDrop(e, tr, lane) {
   if (!m) { const id = e.dataTransfer.getData('text/plain'); m = mediaById(id); }
   if (!m) return;
   const t = laneTime(e.clientX, lane);
+  // A sound has no picture, so it goes to the Audio track even when it lands on a video lane.
+  if(m.kind==='audio'&&tr.kind==='video'){
+    const audio=state.tracks.find(track=>track.kind==='audio');
+    if(audio){tr=audio;lane=$('.tlane[data-track="'+tr.id+'"]')||lane;}
+  }
   const isImg = m.kind === 'image';
   const clipDuration=isImg?3.0:m.duration;
   const clip = { trackId: tr.id, mediaId: m.id, start: resolvedClipStart(tr,null,Math.max(0,t),clipDuration), in: 0,
