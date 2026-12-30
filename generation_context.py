@@ -58,6 +58,11 @@ def music_suggestion(project,items):
 def spoken_script(media,project=None):
     """The exact words a generated voice was given to say."""
     value=metadata(media,project)
+    if value.get('type')=='avatar':
+        # An avatar says the words of the recording it was made from.
+        voice=(value.get('params') or {}).get('audio_media_id')
+        source=next((m for m in (project or {}).get('media',[]) if voice and m.get('id')==voice),None)
+        value=metadata(source,project) if source else {}
     return str(value.get('prompt') or '').strip() if value.get('type')=='speech' else ''
 
 

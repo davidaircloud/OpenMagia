@@ -159,6 +159,17 @@ class Words(unittest.TestCase):
         other = {"words": self.timed("Something else entirely was said in this recording")}
         self.assertIs(generation_context.align_script(self.SCRIPT, other), other)
 
+    def test_an_avatar_uses_the_script_of_its_voice(self):
+        voice = {"id": "v", "generation": {"type": "speech", "prompt": self.SCRIPT}}
+        avatar = {"id": "a", "generation": {"type": "avatar", "prompt": "calm", "params": {"audio_media_id": "v"}}}
+        script = generation_context.spoken_script
+        self.assertEqual(script(avatar, {"media": [voice, avatar]}), self.SCRIPT)
+        self.assertEqual(script(avatar, {"media": [avatar]}), "")
+        voice["generation"]["type"] = "video"
+        self.assertEqual(script(avatar, {"media": [voice, avatar]}), "")
+        heard = {"words": self.timed("step -by -step until")}
+        self.assertEqual([w["word"] for w in generation_context.align_script("step by step until", heard)["words"]], ["step", "by", "step", "until"])
+
     def test_captions_survive_a_new_transcript(self):
         p = {"canvas": {"width": 160, "height": 90}, "media": [{"id": "m", "kind": "audio", "duration": 20, "transcript": {"words": self.timed(self.SCRIPT)}}],
              "tracks": [{"id": "A", "kind": "audio", "clips": [{"id": "n", "mediaId": "m", "start": 2, "in": 0, "out": 15}]}]}
