@@ -28,7 +28,7 @@ class SettingsTests(unittest.TestCase):
     def test_values_are_bounded_and_unknown_model_uses_the_active_one(self):
         value = speech_models.clamp({"speech_model": "other", "guidance": 99, "steps": "x", "seed": -4, "voice": 3}, "qwen3-tts")
         self.assertEqual((value["speech_model"], value["guidance"], value["steps"], value["seed"], value["voice"]),
-                         ("qwen3-tts", 3, 10, 0, "recording"))
+                         ("qwen3-tts", 3, 20, 0, "recording"))
 
     def test_models_get_only_what_they_can_use(self):
         params = speech_models.clamp({**CLONE, "speech_model": "qwen3-tts", "delivery": "whispering"})

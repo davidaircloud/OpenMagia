@@ -125,16 +125,34 @@ def subtitle_cues(project):
                 low,high=max(c['in'],w['start']),min(c['out'],w['end'])
                 if high>low:
                     cues.append({'start':c['start']+speed_map.timeline_time(c,low),'end':c['start']+speed_map.timeline_time(c,high),'text':w['word']})
-    cues += [{'start':c['start'],'end':c['end'],'text':c['text']} for c in __import__('captions').timeline(project)]
+    # A title is part of the picture, not something that was said.
+    cues += [{'start':c['start'],'end':c['end'],'text':c['text']} for c in __import__('captions').timeline(project) if c.get('origin') not in ('title','lesson-title')]
     return sorted(cues,key=lambda w:w['start'])
 
 
+def embedded_cues(project):
+    """Cues for a player's own subtitle track: only text that is not drawn into the
+    picture, never overlapping, because MP4 text tracks collapse overlaps."""
+    plain={key:value for key,value in project.items() if key!='captionTracks'};output=[]
+    for cue in subtitle_cues(plain):
+        if output and cue['start']<output[-1]['end']:
+            if cue['start']-output[-1]['start']<.001:
+                output[-1]['text']+=' '+cue['text'];output[-1]['end']=max(output[-1]['end'],cue['end']);continue
+            output[-1]['end']=cue['start']
+        output.append(dict(cue))
+    return output
+
+
 def subtitle_text(project, format='srt'):
+    return format_cues(subtitle_cues(project),format)
+
+
+def format_cues(cues, format='srt'):
     def stamp(t):
         ms=round(t*1000);h,ms=divmod(ms,3600000);m,ms=divmod(ms,60000);s,ms=divmod(ms,1000)
         return f'{h:02}:{m:02}:{s:02}{"," if format=="srt" else "."}{ms:03}'
     rows=['WEBVTT\n'] if format=='vtt' else []
-    for i,cue in enumerate(subtitle_cues(project),1):
+    for i,cue in enumerate(cues,1):
         text=cue['text'].replace('\n',' ').replace('-->','→')
         rows.append(f'{i}\n{stamp(cue["start"])} --> {stamp(cue["end"])}\n{text}\n')
     return '\n'.join(rows)

@@ -183,7 +183,7 @@ class TimelineCompositionTests(unittest.TestCase):
         commands = []
 
         def fake_render(clip, media, outdir):
-            target = Path(outdir) / (clip["id"] + ".m4a")
+            target = Path(outdir) / (clip["id"] + ".wav")
             target.touch()
             return target
 
@@ -1155,7 +1155,8 @@ class TimelineCompositionTests(unittest.TestCase):
                 mock.patch.object(nle, "probe", return_value={"duration": 4, "w": 0, "h": 0, "hasAudio": True}):
             source = Path(tmp) / "voice.wav"; source.touch()
             nle.render_audio_pre(clip, {"src": str(source)}, tmp)
-        filters = commands[0][commands[0].index("-af") + 1]
+        command = next(c for c in commands if "-af" in c)
+        filters = command[command.index("-af") + 1]
         self.assertIn("highpass=f=80", filters)
         self.assertIn("afftdn=nf=-25", filters)
         self.assertIn("acompressor=", filters)

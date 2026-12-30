@@ -103,7 +103,7 @@ def clamp(params, active=DEFAULT):
             "delivery": _line(params.get("delivery"), 300),
             "voice_permission": params.get("voice_permission") is True,
             "guidance": round(_number(params.get("guidance"), 1, 3, 2.0), 2),
-            "steps": int(_number(params.get("steps"), 4, 30, 10)),
+            "steps": int(_number(params.get("steps"), 4, 30, 20)),
             "seed": int(_number(params.get("seed"), 0, 2 ** 31 - 1, 42))}
 
 

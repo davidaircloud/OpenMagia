@@ -55,6 +55,35 @@ def music_suggestion(project,items):
     return {'reply':f'I suggest {mood} for this {span:g}-second selection. '+('This uses the saved generation direction, rather than guessing from the filename.' if text else 'These sources have no saved generation brief; describe the mood to refine it.')+' The music draft is editable before generation. Music models may produce a longer song; trim it to the edit.','music_brief':brief,'suggestions':[{'label':'Use song lyrics as captions','message':'Use the saved song lyrics as captions.'}],'mode':'guided'}
 
 
+def spoken_script(media,project=None):
+    """The exact words a generated voice was given to say."""
+    value=metadata(media,project)
+    return str(value.get('prompt') or '').strip() if value.get('type')=='speech' else ''
+
+
+def align_script(text,transcript):
+    """Give captions the script's own spelling with the recording's timing.
+
+    Recognition may hear "here's" where the script says "Here is". A mismatch shares
+    the time of the words heard in its place. A recording that says something else
+    keeps what was heard."""
+    authored=text.split();words=transcript.get('words') or []
+    norm=lambda x:''.join(c for c in unicodedata.normalize('NFKC',x).casefold() if c.isalnum())
+    if not authored or not words:return transcript
+    blocks=difflib.SequenceMatcher(None,[norm(w) for w in authored],[norm(w['word']) for w in words],autojunk=False).get_opcodes()
+    if sum(b-a for tag,a,b,_,_ in blocks if tag=='equal')/max(len(authored),len(words))<.7:return transcript
+    output=[]
+    for tag,a,b,x,y in blocks:
+        if tag=='equal':output+=[{**words[x+i],'word':authored[a+i]} for i in range(b-a)];continue
+        # Words heard but not written, or written but never heard, stay as the recording has them.
+        if tag=='insert':output+=words[x:y];continue
+        if tag=='delete':continue
+        low,high=words[x]['start'],words[y-1]['end'];sizes=[max(1,len(norm(w))) for w in authored[a:b]];total=sum(sizes);at=low
+        for word,size in zip(authored[a:b],sizes):
+            end=min(high,at+(high-low)*size/total);output.append({'word':word,'start':at,'end':end,'probability':words[x].get('probability')});at=end
+    return {**transcript,'words':output,'method':'Script words with the recording’s timing'}
+
+
 def align_lyrics(text,transcript):
     """Keep authored words only where recognized audio provides real anchors."""
     clean=yue_prompts.normalize_lyrics(text)

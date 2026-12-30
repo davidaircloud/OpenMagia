@@ -85,6 +85,44 @@ def timeline(project,include_hidden=False):
                 out.append({**copy.deepcopy(cue),'style':style,'start':c['start']+speed_map.timeline_time(c,low),'end':c['start']+speed_map.timeline_time(c,high),'track_id':track['id'],'track_name':track.get('name','Captions'),'owner_clip_id':c['id']})
     return sorted(out,key=lambda c:(c['start'],c['track_id'],c['id']))
 
+# Words that lean on the next one, so a line should not stop on them.
+LEADING=set("a an the and or but nor so if that which who to of in on at by for from with as into than it's is are was were be this these those my your our their his her its i we you he she they not very".split())
+
+def phrases(items,most_words=8,most_letters=42,most_seconds=3.6):
+    """Split timed words into readable lines: whole sentences first, then the most
+    natural and even breaks inside a long sentence."""
+    def ends(word):return word.rstrip('"”’\')').endswith(('.','!','?','。','！','？'))
+    def bare(word):return re.sub(r"[^\w']",'',word.casefold())
+    runs=[];current=[]
+    for item in items:
+        if current and (ends(current[-1][1]['word']) or item[1]['start']-current[-1][1]['end']>.55):runs.append(current);current=[]
+        current.append(item)
+    if current:runs.append(current)
+    result=[]
+    for run in runs:
+        words=[w['word'] for _,w in run];count=len(words)
+        def fits(a,b):return b-a==1 or (b-a<=most_words and len(' '.join(words[a:b]))<=most_letters and run[b-1][1]['end']-run[a][1]['start']<=most_seconds)
+        lines=1;start=0
+        for end in range(1,count+1):
+            if not fits(start,end):lines+=1;start=end-1
+        even=len(' '.join(words))/lines
+        best=[(0,0)]+[None]*count
+        for end in range(1,count+1):
+            for start in range(max(0,end-most_words),end):
+                if not fits(start,end):continue
+                cost=best[start][0]+12+((len(' '.join(words[start:end]))-even)/6)**2+(20 if end-start==1 and count>1 else 0)
+                if end<count:
+                    last=words[end-1]
+                    if last.endswith((',',';',':','，','、')):cost-=14
+                    elif bare(last) in LEADING:cost+=16
+                    # "step by step" and "one by one" belong on one line.
+                    if (end>1 and bare(words[end-2])==bare(words[end])) or (end+1<count and bare(last)==bare(words[end+1])):cost+=20
+                if best[end] is None or cost<best[end][0]:best[end]=(cost,start)
+        cuts=[];end=count
+        while end:cuts.append((best[end][1],end));end=best[end][1]
+        result+=[run[a:b] for a,b in reversed(cuts)]
+    return result
+
 def create(project,clip_ids,mode='transcript',text='',display='phrase',append=False,draft=False):
     if not isinstance(append,bool):raise ValueError('append must be a boolean')
     if mode not in ('transcript','lyrics','editorial') or display not in ('phrase','word'):raise ValueError('Choose transcript, lyrics or editorial captions and phrase or word display')
@@ -110,15 +148,8 @@ def create(project,clip_ids,mode='transcript',text='',display='phrase',append=Fa
             for i,w in enumerate(words):w.setdefault('id',word_id(w,i))
             eligible=[(i,w) for i,w in enumerate(words) if w['start']<c['out'] and w['end']>c['in']]
             if not eligible:raise ValueError('Generate or align source word timestamps first, then create editable captions')
-            chunk=[]
-            ends=lambda word:word['word'].rstrip('"”’\')').endswith(('.','!','?'))
-            for i,w in eligible:
-                # The last word of a sentence joins its phrase instead of standing alone.
-                closing=display!='word' and chunk and len(chunk)<8 and ends(w) and not ends(chunk[-1][1]) and w['start']-chunk[-1][1]['end']<=.55
-                if chunk and not closing and (display=='word' or (ends(chunk[-1][1]) and len(chunk)>1) or len(chunk)>=6 or w['start']-chunk[0][1]['start']>2.5 or w['start']-chunk[-1][1]['end']>.55):
-                    groups.append({'text':' '.join(x['word'] for _,x in chunk),'low':chunk[0][1]['start'],'high':chunk[-1][1]['end'],'ids':[word_id(x,j) for j,x in chunk]});chunk=[]
-                chunk.append((i,w))
-            if chunk:groups.append({'text':' '.join(x['word'] for _,x in chunk),'low':chunk[0][1]['start'],'high':chunk[-1][1]['end'],'ids':[word_id(x,j) for j,x in chunk]})
+            for chunk in ([[item] for item in eligible] if display=='word' else phrases(eligible)):
+                groups.append({'text':' '.join(x['word'] for _,x in chunk),'low':chunk[0][1]['start'],'high':chunk[-1][1]['end'],'ids':[word_id(x,j) for j,x in chunk]})
         for group in groups:
             low=max(c['in'],group['low']);high=min(c['out'],group['high'])
             if high<=low:continue

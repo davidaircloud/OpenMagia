@@ -483,9 +483,30 @@ def render_video_pre(clip, media, canvas, outdir, mode="cover"):
     return out
 
 
+AUDIO_RATE = 48000
+
+
+def audio_channels(path):
+    """Channels in the first audio stream, or 0 when they cannot be read."""
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe:
+        value = (run([ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels",
+                      "-of", "csv=p=0", str(path)]).stdout or "").strip().split("\n")[0].strip(",")
+        return int(value) if value.isdigit() else 0
+    text = run(["ffmpeg", "-hide_banner", "-i", str(path)]).stderr or ""
+    return 1 if re.search(r"Stream[^\n]*Audio:[^\n]*\bmono\b", text) else 0
+
+
+def _audio_pre(outdir, clip):
+    return Path(outdir) / f"{clip['id']}.wav"
+
+
 def render_audio_pre(clip, media, outdir):
-    """Render one audio clip (or a video clip's audio) to a normalized m4a."""
-    out = Path(outdir) / f"{clip['id']}.m4a"
+    """Render one audio clip (or a video clip's audio) to lossless 48 kHz stereo.
+
+    One shared format keeps a low-rate clip from lowering the whole mix, and the
+    sound is compressed only once, in the finished file."""
+    out = _audio_pre(outdir, clip)
     src = media["src"]
     duration = _clip_dur(clip)
     fades = clip.get("audioFade") or {}
@@ -516,13 +537,15 @@ def render_audio_pre(clip, media, outdir):
         filters.append(f"afade=t=in:st=0:d={fade_in:.3f}")
     if fade_out > 0:
         filters.append(f"afade=t=out:st={max(0.0, duration-fade_out):.3f}:d={fade_out:.3f}")
-    filters += ['apad',f'atrim=duration={duration:.12f}']
+    # Plain mono-to-stereo conversion is 3 dB quieter than the editor plays it.
+    stereo = 'pan=stereo|c0=c0|c1=c0' if audio_channels(src) == 1 else 'aformat=channel_layouts=stereo'
+    filters += [f'aresample={AUDIO_RATE}', stereo, 'apad', f'atrim=duration={duration:.12f}']
     if len(parts)==1:
         filters = [f"atrim=start={clip['in']:.12f}:end={clip['out']:.12f}", 'asetpts=PTS-STARTPTS',speed_map.tempo(parts[0][2])] + filters
         audio_args=['-af',','.join(filters)]
     else:
         audio_args=['-filter_complex', ';'.join(graph + ['[retimed]' + (','.join(filters) or 'anull') + '[audio]']), '-map','[audio]']
-    cmd = ['ffmpeg','-y','-v','error','-i',str(src),'-vn',*audio_args,'-c:a','aac','-b:a','192k',str(out)]
+    cmd = ['ffmpeg','-y','-v','error','-i',str(src),'-vn',*audio_args,'-ar',str(AUDIO_RATE),'-c:a','pcm_f32le','-rf64','auto',str(out)]
     r = run(cmd)
     if r.returncode != 0 or not out.exists() or not probe(out).get("hasAudio"):
         raise RuntimeError(f"pre-render audio failed: {r.stderr.strip()[-400:]}")
@@ -860,9 +883,9 @@ def export_project(project, root):
             m = media[c["mediaId"]]
             if c.get("detached") or c.get("muted") or _is_image(m["src"]) or not m.get("hasAudio"):
                 continue
-            if not (pre / f"{c['id']}.m4a").exists():
+            if not _audio_pre(pre, c).exists():
                 render_audio_pre(c, m, pre)
-            audio_items.append((c["start"], pre / f"{c['id']}.m4a", False))
+            audio_items.append((c["start"], _audio_pre(pre, c), False))
     for t in atracks:
         if t.get("muted"):
             continue
@@ -870,9 +893,9 @@ def export_project(project, root):
             m = media[c["mediaId"]]
             if _is_image(m["src"]) or not m.get("hasAudio"):
                 continue
-            if not (pre / f"{c['id']}.m4a").exists():
+            if not _audio_pre(pre, c).exists():
                 render_audio_pre(c, m, pre)
-            audio_items.append((c["start"], pre / f"{c['id']}.m4a", bool(c.get("muted"))))
+            audio_items.append((c["start"], _audio_pre(pre, c), bool(c.get("muted"))))
 
     # Mix audio separately. Keeping audio inputs out of the already-complex
     # video filter graph avoids FFmpeg binding failures when a sparse video
@@ -880,7 +903,7 @@ def export_project(project, root):
     audible = [(start, f) for start, f, muted in audio_items if not muted]
     audio_map = None
     if audible:
-        mixed = pre / "timeline-audio.m4a"
+        mixed = pre / "timeline-audio.wav"
         mix_inputs, mix_filters, mix_labels = [], [], []
         for i, (start, rendered) in enumerate(audible):
             mix_inputs.extend(["-i", str(rendered)])
@@ -893,7 +916,7 @@ def export_project(project, root):
             mix_filters.append(f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:normalize=0,alimiter,"
                                f"apad,atrim=duration={total:.6f}[audioFinal]")
         audio_cmd = ["ffmpeg", "-y", "-v", "error", *mix_inputs, "-filter_complex", ";".join(mix_filters),
-                     "-map", "[audioFinal]", "-c:a", "aac", "-b:a", "192k", str(mixed)]
+                     "-map", "[audioFinal]", "-ar", str(AUDIO_RATE), "-c:a", "pcm_f32le", "-rf64", "auto", str(mixed)]
         audio_result = run(audio_cmd)
         if audio_result.returncode != 0 or not mixed.exists() or not probe(mixed).get("hasAudio"):
             raise RuntimeError(f"audio mix failed: {audio_result.stderr.strip()[-700:]}")
@@ -906,8 +929,11 @@ def export_project(project, root):
 
     import editor_service
     cues = editor_service.subtitle_cues(project)
+    # Text already drawn into the picture must not be sent again as a player subtitle track.
+    burned = bool(project.get('subtitle_burn_in'))
+    soft_cues = [] if burned else editor_service.embedded_cues(project)
     subtitle_file = pre / 'subtitles.srt'
-    if cues: subtitle_file.write_text(editor_service.subtitle_text(project),encoding='utf-8')
+    if soft_cues: subtitle_file.write_text(editor_service.format_cues(soft_cues),encoding='utf-8')
 
     # ---- Mux ----
     project_label = re.sub(r"[^A-Za-z0-9]+", "-", str(project.get("name") or "project")).strip("-")[:48] or "project"
@@ -920,14 +946,14 @@ def export_project(project, root):
         suffix += 1
     # The base video may be a raw input stream (single clip, no transition or
     # overlay) rather than a filter output. Map it as an input in that case.
-    subtitle_index = add_input(subtitle_file) if cues else None
+    subtitle_index = add_input(subtitle_file) if soft_cues else None
     video_map = video_out[1:-1] if re.match(r"^\[\d+:v\]$", video_out) else video_out
     cmd = ["ffmpeg", "-y", "-v", "error"] + inputs
     if fc:
         cmd += ["-filter_complex", ";".join(fc)]
     cmd += ["-map", video_map]
     if audio_map:
-        cmd += ["-map", audio_map, "-c:a", "aac", "-b:a", "192k"]
+        cmd += ["-map", audio_map, "-c:a", "aac", "-b:a", "256k", "-ar", str(AUDIO_RATE)]
     if subtitle_index is not None:
         cmd += ['-map',f'{subtitle_index}:s:0','-c:s','mov_text','-metadata:s:s:0','language=und']
     cmd += ["-color_primaries","bt709","-color_trc","bt709","-colorspace","bt709"]
@@ -936,7 +962,7 @@ def export_project(project, root):
     r = run(cmd)
     if r.returncode != 0 or not out_mp4.exists():
         raise RuntimeError(f"compose failed: {r.stderr.strip()[-700:]}")
-    if cues and project.get('subtitle_burn_in'):
+    if cues and burned:
         import editor_service
         legacy_project=dict(project);legacy_project.pop('captionTracks',None)
         legacy_text=editor_service.subtitle_text(legacy_project)
@@ -945,11 +971,11 @@ def export_project(project, root):
         else:legacy_file=None
     else:legacy_file=None
     if legacy_file:
-        burned = out_mp4.with_name(out_mp4.stem+'-subtitled.mp4')
+        subtitled = out_mp4.with_name(out_mp4.stem+'-subtitled.mp4')
         escaped = str(legacy_file).replace("\\","\\\\").replace(":","\\:").replace("'","'\\\\''")
-        result = run(['ffmpeg','-y','-v','error','-i',str(out_mp4),'-vf',"subtitles=filename='"+escaped+"'",'-c:v','libx264','-crf','18','-c:a','copy','-movflags','+faststart',str(burned)])
+        result = run(['ffmpeg','-y','-v','error','-i',str(out_mp4),'-vf',"subtitles=filename='"+escaped+"'",'-c:v','libx264','-crf','18','-c:a','copy','-movflags','+faststart',str(subtitled)])
         if result.returncode: raise RuntimeError('Subtitle burn-in failed: '+result.stderr[-500:])
-        out_mp4 = burned
+        out_mp4 = subtitled
     if project.get('captionTracks'):
         import captions
         overlay=captions.export_video(project,root,pre,video_dur)

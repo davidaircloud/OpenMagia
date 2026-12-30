@@ -3357,7 +3357,7 @@ function bindSpeechComposer(){
 function speechParams(){return {speech_model:engine.speech.active,voice:speechVoice.id?'recording':'description',voice_description:$('#speechDescription').value.trim(),voice_media_id:speechVoice.id,reference_text:$('#speechTranscript').value.trim(),delivery:$('#speechDelivery').value.trim(),voice_permission:speechVoice.allowed,guidance:+$('#speechGuidance').value||2,steps:+$('#speechSteps').value||10,seed:Number($('#speechSeed').value)||0};}
 function fillSpeechComposer(script,p){
   $('#speechScript').value=script||'';$('#speechDescription').value=p.voice_description||'';
-  $('#speechDelivery').value=p.delivery||'';$('#speechGuidance').value=p.guidance??2;$('#speechSteps').value=p.steps??10;$('#speechSeed').value=p.seed??42;
+  $('#speechDelivery').value=p.delivery||'';$('#speechGuidance').value=p.guidance??2;$('#speechSteps').value=p.steps??20;$('#speechSeed').value=p.seed??42;
   setSpeechRecording(p.voice==='description'?'':p.voice_media_id||'',p.reference_text,p.voice_permission);
 }
 async function runSpeechWithOtherModel(generation,other,button){

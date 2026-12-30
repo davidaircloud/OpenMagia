@@ -236,6 +236,9 @@ def _handle(handler, app, action, body):
             if action=='align-lyrics':
                 import generation_context
                 result=generation_context.align_lyrics(generation_context.lyrics(media,project),result)
+            if action=='transcribe':
+                import generation_context
+                result=generation_context.align_script(generation_context.spoken_script(media,project),result)
             if action in ('transcribe','align-lyrics'):result['words']=editor_service.validate_words(result['words'],float(media['duration']))
             if action in ('transcribe','align-lyrics') and not result['words']:raise ValueError('No spoken or sung words were detected. No subtitles were generated. For a silent scene, ask Magia to suggest on-screen story captions.')
             result['fingerprint']=fingerprint

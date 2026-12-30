@@ -56,6 +56,10 @@ def video_filter(clip):
 
 
 def tempo(rate):
+    """Pitch-preserving speed change. Normal speed must stay untouched: atempo=1 still
+    splices the sound, which doubles and blurs a voice."""
+    if abs(rate - 1) < 1e-9:
+        return 'anull'
     filters = []
     while rate < .5:
         filters.append('atempo=0.5'); rate /= .5
