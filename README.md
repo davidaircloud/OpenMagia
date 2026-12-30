@@ -266,7 +266,8 @@ and are Apache-2.0.
 On Apple Silicon with macOS 15 or later and at least 64 GB of memory, install LongCat
 Avatar in Settings → Models → Available. In Generate, choose **Avatar**, add a portrait
 and a take from Speech or any recording up to 2 minutes, and generate. The portrait says
-that audio word for word with matching lips. If the speech is already on the timeline,
+that audio word for word. Use a realistic portrait with a large, clearly visible mouth:
+in our tests a cartoon face missed many lip closures. If the speech is already on the timeline,
 the avatar is placed over it, muted, so the voice plays once.
 
 Then ask Magia: "Make a lesson where my presenter explains the paper boat clip, with a

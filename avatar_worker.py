@@ -16,8 +16,12 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 FPS = 25
+# The model closes lips about two frames before the sound, so it hears the voice that much
+# later. The finished video keeps the original voice.
+LIP_DELAY_MS = 80
 
 
 def report(phase, completed=0, total=0):
@@ -38,6 +42,12 @@ class Progress:
         elif step:
             done, steps = int(step[1]), int(step[2])
             report("denoising avatar", (self.segment - 1) * steps + done, self.segments * steps)
+
+
+def delayed_voice(audio, folder):
+    path = str(Path(folder) / "voice-for-lips.wav")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", audio, "-ac", "1", "-af", f"adelay={LIP_DELAY_MS}", "-c:a", "pcm_s16le", path], check=True)
+    return path
 
 
 def write_video(frames, audio, output, seconds):
@@ -78,8 +88,9 @@ def generate(request):
     report("loading avatar model")
     generator = AvatarGenerator(ModelPaths.from_variant(Path(request["weights"])), vae_tile=request["vae_tile"])
     settings = Settings(size=(request["height"], request["width"]), seed=request["seed"])
-    frames, info = generator.generate(request["audio"], request["prompt"], settings, image=request["image"],
-                                      duration=request["seconds"], log=Progress())
+    with tempfile.TemporaryDirectory() as folder:
+        frames, info = generator.generate(delayed_voice(request["audio"], folder), request["prompt"], settings,
+                                          image=request["image"], duration=request["seconds"], log=Progress())
     print(json.dumps(info, default=str), file=sys.stderr)
     report("saving avatar", 1, 1)
     write_video(frames, request["audio"], request["output"], len(frames) / FPS)

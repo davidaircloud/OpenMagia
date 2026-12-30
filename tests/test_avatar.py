@@ -2,9 +2,11 @@
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
+import wave
 
 import avatar_models
 import avatar_worker
@@ -39,6 +41,17 @@ class SettingsTests(unittest.TestCase):
         for seconds in (1, 3.72, 3.73, 12, 119.9):
             count = avatar_models.segments(seconds)
             self.assertGreaterEqual(93 + (count - 1) * 80, seconds * 25)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg required")
+    def test_lips_follow_a_later_voice_and_the_video_keeps_the_original(self):
+        with tempfile.TemporaryDirectory() as folder:
+            voice = str(Path(folder) / "voice.wav")
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000:duration=1", voice], check=True)
+            with wave.open(voice) as original, wave.open(avatar_worker.delayed_voice(voice, folder)) as delayed:
+                extra = delayed.getnframes() - original.getnframes()
+                self.assertEqual(extra, 48000 * 2 // avatar_worker.FPS)
+                self.assertEqual(set(delayed.readframes(extra)), {0})
+                self.assertEqual(delayed.readframes(48000), original.readframes(48000))
 
     def test_worker_counts_steps_across_segments(self):
         with mock.patch.object(avatar_worker, "report") as report, mock.patch("sys.stderr"):
