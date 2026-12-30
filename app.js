@@ -357,6 +357,31 @@ function seek(el, pos) {
   if (el.readyState >= 1 && isFinite(pos) && Math.abs(el.currentTime - pos) > 0.04) { try { el.currentTime = pos; } catch (e) {} }
 }
 
+// While the timeline plays, the picture plays too. Seeking a paused video for every
+// frame leaves the picture behind its sound, and lips stop matching the voice.
+const picturesPlaying=new Set();
+function soundDelay(){
+  // Time between the sound's clock and the speaker or headphones.
+  return audioContext&&!globalMute?clamp((audioContext.baseLatency||0)+(audioContext.outputLatency||0),0,.4):0;
+}
+function showPicture(el,pos,rate=1,start=0){
+  if(el.tagName==='IMG')return;
+  if(!playing||rate>4||rate<.25||el.dataset.seekOnly){if(!el.paused)el.pause();seek(el,pos);return;}
+  const wanted=Math.max(start,pos-soundDelay()*rate);picturesPlaying.add(el);
+  if(el.readyState<1||el.seeking)return;
+  if(el.paused){
+    if(el.ended||(el.duration&&wanted>=el.duration-.02)){seek(el,wanted);return;}
+    seek(el,wanted);el.playbackRate=rate;el.pictureSeekedAt=performance.now();
+    el.play()?.catch(error=>{if(error.name!=='AbortError')el.dataset.seekOnly='true';});return;
+  }
+  const behind=wanted-el.currentTime,now=performance.now();
+  if(Math.abs(behind)>.3&&now-(el.pictureSeekedAt||0)>1000){el.pictureSeekedAt=now;try{el.currentTime=wanted;}catch(_){}return;}
+  // Small differences are caught up by playing slightly faster or slower.
+  const pace=rate*(Math.abs(behind)>.012?clamp(1+behind*2.5,.7,1.4):1);
+  if(Math.abs(el.playbackRate-pace)>.01)el.playbackRate=pace;
+}
+function restPictures(){for(const el of Object.values(videoEls))if(el.tagName==='VIDEO'&&!el.paused&&!picturesPlaying.has(el))el.pause();picturesPlaying.clear();}
+
 /* ---------------- compositor ---------------- */
 function drawCover(ctx, el, zoom, canvas, center) {
   const W = canvas.width, H = canvas.height;
@@ -543,6 +568,7 @@ function drawFrame(t) {
   const base = vtracks.slice().reverse().find(x => x.clips.length) || null;
   if (base) drawBaseTrack(ctx, base, t);
   for (let i = vtracks.length - 1; i >= 0; i--) if (vtracks[i] !== base) drawOverlayTrack(ctx, vtracks[i], t);
+  restPictures();
   renderPreviewTransform();
   drawSubtitles(ctx,t);renderCaptionHandle();
 }
@@ -655,7 +681,7 @@ function drawBaseTrack(ctx, base, t) {
   if(index<0)return;
   const cur=clips[index],prev=clips[index-1],media=mediaById(cur.mediaId);if(!media)return;
   const local=t-cur.start,duration=clipDuration(cur),el=getVideoEl(media,cur.id);
-  seek(el,clipSourceTime(cur,local));
+  showPicture(el,clipSourceTime(cur,local),clipRate(cur,local),cur.in);
   const rawIncoming=()=>drawClipCover(ctx,cur,el,clipMotion(cur,local));
   const next=clips[index+1],joined=next&&Math.abs(cur.start+duration-next.start)<.05&&enabledTransitions(next,'start').some(tr=>tr.type!=='cut');
   const start=enabledTransitions(cur,'start')[0],end=joined?null:enabledTransitions(cur,'end')[0];
@@ -666,7 +692,7 @@ function drawBaseTrack(ctx, base, t) {
     let outgoing=null;
     if(prev&&Math.abs(prev.start+(clipDuration(prev))-cur.start)<.05){
       const pm=mediaById(prev.mediaId);
-      if(pm){const pel=getVideoEl(pm,prev.id);const rate=clipRate(prev,clipDuration(prev)),tail=Math.min(Math.max(prev.in,(pm.duration||prev.out)-1/24),prev.out+local*rate);seek(pel,tail);outgoing=()=>drawClipCover(ctx,prev,pel,clipMotion(prev,clipDuration(prev)));}
+      if(pm){const pel=getVideoEl(pm,prev.id);const rate=clipRate(prev,clipDuration(prev)),tail=Math.min(Math.max(prev.in,(pm.duration||prev.out)-1/24),prev.out+local*rate);if(tail<prev.out+local*rate)seek(pel,tail);else showPicture(pel,tail,rate,prev.in);outgoing=()=>drawClipCover(ctx,prev,pel,clipMotion(prev,clipDuration(prev)));}
     }
     drawTransition(ctx,outgoing,incoming,start.type,local/td);
   }else incoming();
@@ -676,7 +702,7 @@ function drawOverlayTrack(ctx,tr,t){
   for(const c of tr.clips){
     const local=t-c.start,d=clipDuration(c);if(local<0||local>=d)continue;
     const m=mediaById(c.mediaId);if(!m)continue;
-    const el=getVideoEl(m,c.id);seek(el,clipSourceTime(c,local));
+    const el=getVideoEl(m,c.id);showPicture(el,clipSourceTime(c,local),clipRate(c,local),c.in);
     const draw=()=>drawClipCover(ctx,c,el,clipMotion(c,local));
     const start=enabledTransitions(c,'start')[0],end=enabledTransitions(c,'end')[0];
     const sd=start?Math.min(d,+start.dur):0,ed=end?Math.min(d,+end.dur):0;
@@ -767,7 +793,7 @@ function followAudio(dt){
   // Wait for a sound that is loading, but never let a broken one stop playback.
   if(!moved)return audioClock.waited>.1&&audioClock.waited<3?0:dt;
   const lag=source.pos-element.currentTime,rate=source.rate||1;
-  return Math.abs(lag)>.06?dt-lag/rate:dt;
+  return Math.abs(lag)>.06?dt-lag/rate:dt-lag/rate*.1;
 }
 
 /* ---------------- main loop ---------------- */
@@ -859,7 +885,7 @@ function pause() {
   $('#playBtn').classList.remove('on');
   $('#playIcon').innerHTML = '<path d="M8 5v14l11-7z"/>';
   for (const id in audioEls) if (!audioEls[id].paused) audioEls[id].pause();
-  activeAudioIds.clear();
+  activeAudioIds.clear();picturesPlaying.clear();restPictures();
 }
 function togglePlay() { playing ? pause() : play(); }
 function syncGlobalMuteButton() {
@@ -872,7 +898,7 @@ function syncGlobalMuteButton() {
     : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5L6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 010 7M18.5 5.5a9 9 0 010 13"/></svg>';
 }
 function stepFrame(d) { pause(); playTime = clamp(playTime + d / 24, 0, timelineEnd()); }
-function seekTo(t) { playTime = clamp(t, 0, timelineEnd()); activeAudioIds.clear(); }
+function seekTo(t) { playTime = clamp(t, 0, timelineEnd()); activeAudioIds.clear(); for(const el of Object.values(videoEls))el.pictureSeekedAt=0; }
 
 /* ---------------- timeline render ---------------- */
 let timelineRenderKey='';
