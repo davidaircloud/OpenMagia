@@ -19,6 +19,12 @@ addons/
 
 /addons/qwen-image/
 
+# model weights, wherever they are saved: each user installs their own
+*.safetensors
+*.gguf
+*.ckpt
+*.npz
+
 # local development environments and credentials
 .venv/
 venv/

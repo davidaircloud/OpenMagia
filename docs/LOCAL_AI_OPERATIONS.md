@@ -22,7 +22,7 @@ Confirmed problems and repairs:
 ## Installation and state
 
 ```text
-Repository: /Users/davidprom5/Documents/2026/09/OpenMagia
+Repository: /path/to/OpenMagia
 Editor/API: http://127.0.0.1:8730
 YuE worker: http://127.0.0.1:8931
 Active project: projects/hackathon-background-music/project.json
@@ -46,7 +46,7 @@ The foreground server may log to its terminal rather than `server.log`. Scene ID
 Run these from the repository in the host terminal. `jq` is used for compact output.
 
 ```bash
-cd /Users/davidprom5/Documents/2026/09/OpenMagia
+cd /path/to/OpenMagia
 curl -fsS --max-time 10 http://127.0.0.1:8730/api/state |
   jq '{slug,scenes:[.scenes[]|{id,name,status,error,progress,music}]}'
 curl -fsS --max-time 10 http://127.0.0.1:8931/health | jq .
@@ -198,7 +198,7 @@ Use POST `/api/scenes` with `generation_type:"image"`, then its generate endpoin
 - For an idle worker, POST `http://127.0.0.1:8931/shutdown` shuts down the worker service. Inspect health first; shutdown alone is not a safe way to handle active work.
 - To intentionally abandon an authorized active worker attempt, DELETE `/v1/music/JOB_ID` directly at port 8931, then confirm termination and preserve artifacts. Coordinate the app's scene state. This is distinct from the destructive app scene-cancel endpoint.
 - Run `./start.sh --restart` from the repository when safe. Verify port 8730 and API state afterward; do not trust its success message alone.
-- If background/launchd startup does not survive, use a normal Terminal window: `cd /Users/davidprom5/Documents/2026/09/OpenMagia` then `./start.sh`. Keep that Terminal open. Do not start it while another process owns 8730.
+- If background/launchd startup does not survive, use a normal Terminal window: `cd /path/to/OpenMagia` then `./start.sh`. Keep that Terminal open. Do not start it while another process owns 8730.
 - Worker starts on demand. Verify its command line contains `yue_generate.py generate` for generated attempts, and ensure only one active music subprocess exists.
 - If local HTTP fails inside an agent sandbox, request/use permitted host access. Never bypass a denied approval. A failed sandbox probe is not evidence to kill a listener.
 

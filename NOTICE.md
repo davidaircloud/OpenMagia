@@ -42,6 +42,14 @@ OpenMagia would not exist without them.
 - Role: optional ~4.7 GB local model that interprets and expands the user's prose before
   deterministic H3 formatting wraps it.
 
+### ACE Music V1 Flash
+- Upstream: <https://github.com/ACE-Music/ACE-Music-V1-Flash>
+- License: code Apache License 2.0; model weights under the ACE Music v1 Flash
+  Community License Agreement.
+- Role: optional local song generation and song editing. The optional audio encoder,
+  tokenizer and Hissyfilter use the same license, and their authors offer them for
+  research, learning and personal use only. All are downloaded separately.
+
 ### YuE 2 song generation
 - Upstream: <https://github.com/multimodal-art-projection/YuE>
 - Models: `m-a-p/YuE2-3B` (7.3 GB) and `m-a-p/YuE2-Vae` (0.53 GB)
