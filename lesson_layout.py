@@ -287,7 +287,7 @@ def compose(app, project, body):
         if end - begin > 1e-3:
             add(above, first, presenter_source, {"start": begin, "in": begin - offset, "out": end - offset, "muted": muted, **copy.deepcopy(framing)})
     if backdrop:
-        # The material itself, soft and dark, fills the space around the presenter.
+        # The material itself, softened, fills the space around the presenter.
         for (_, clip, _), begin, end in ((sources[0], start, start + intro), (sources[-1], cursor, start + duration)):
             length = speed_map.duration(clip)
             while end - begin > .04:
@@ -295,7 +295,9 @@ def compose(app, project, body):
                 if 0 < end - begin - piece < .1:
                     piece = max(.05, piece - .1)
                 out = clip["in"] + piece if not clip.get("speed") else speed_map.source_time(clip, piece)
-                add(base, {**clip, "color": {**(clip.get("color") or {}), "enabled": True, "exposure": -1.2, "saturation": .7}}, uuid.uuid4().hex[:10],
+                # Keep the camera transform but not the grade. Preview and export agree on small exposure changes only.
+                camera = {key: value for key, value in (clip.get("color") or {}).items() if key in ("input", "input_lut")}
+                add(base, {**clip, "color": {**camera, "enabled": True, "exposure": -.3, "saturation": .7}}, uuid.uuid4().hex[:10],
                     {"start": begin, "out": out, "zoom": 1.0, "position": {"x": 0, "y": 0}, "muted": True, "subtitles": False,
                      "blur": {"enabled": True, "amount": 30}, "lessonBackdrop": True})
                 begin += piece
@@ -394,6 +396,43 @@ def title_text(message):
     return text.strip(" ,'‘’") or None
 
 
+def _presenter_at(project, start, end, masked):
+    avatars = {item["id"]: item for item in presenters(project)}
+    for track in project.get("tracks", []):
+        if track["kind"] == "video" and not track.get("muted"):
+            for clip in track["clips"]:
+                shaped = (clip.get("mask") or {}).get("type") == "circle"
+                if clip["mediaId"] in avatars and shaped == masked and clip["start"] < end and clip["start"] + speed_map.duration(clip) > start:
+                    return avatars[clip["mediaId"]], clip
+    return None, None
+
+
+def clear_title_style(project, start, end):
+    """Where a title goes when nobody said: off the presenter's face and off another title."""
+    presenter, clip = _presenter_at(project, start, end, False)
+    lesson = clip is not None and any(item.get("lessonBackdrop") for track in project["tracks"] for item in track["clips"])
+    style = dict(large_framing(presenter, project["canvas"])[1]) if lesson else {"y": 14.}
+    taken = any(cue.get("origin") in ("title", "lesson-title") and cue["start"] < end and cue["end"] > start for cue in captions.timeline(project))
+    if taken:
+        style.update({"y": 14., "size": 6.} if "x" in style else {"y": style["y"] + 14})
+    return style
+
+
+def caption_style(project):
+    """Keep a lesson's captions readable and clear of the presenter in a bottom corner."""
+    presenter, clip = _presenter_at(project, 0, float("inf"), True)
+    if clip is None:
+        return {}
+    style, mask = {"background_opacity": .6}, clip["mask"]
+    if mask.get("y", 50) > 50:
+        room = 2 * (abs(mask["x"] - 50) - mask["width"] / 2) - 4
+        if room >= 40:
+            style["width"] = round(min(85., room), 2)
+        else:
+            style["y"] = round(mask["y"] - mask["height"] / 2 - 8, 2)
+    return style
+
+
 def moment(message, project):
     """(start, end) for "before the boat appears" or "while the boat plays", or None."""
     match = re.search(r"\b(before|when|while|during|as|after)\b([^.;,]*)", message, re.I)
@@ -450,7 +489,8 @@ def title_request(message, project, playhead=None):
     if end_of_edit > start:
         end = min(end, end_of_edit)
     y = 82. if re.search(r"\b(?:bottom|lower)\b", rest, re.I) else 50. if re.search(r"\b(?:cent(?:er|re)|middle)\b", rest, re.I) else 14.
-    return {"text": text, "start": start, "end": end, "style": {"y": y}}
+    placed = y != 14. or re.search(r"\b(?:top|upper)\b", rest, re.I)
+    return {"text": text, "start": start, "end": end, "style": {"y": y} if placed else clear_title_style(project, start, end)}
 
 
 _TEACHES = re.compile(r"\b(?:talk\w*(?: \w+)? through|walk\w*(?: \w+)? through|explain\w*|present|presents|presenting|introduc\w*|teach\w*)\b", re.I)

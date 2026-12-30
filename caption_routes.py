@@ -218,7 +218,7 @@ def model_composition(app,project,message,body,decision):
         start=max(0,number('start',0));end=number('end',start+3);around=lesson_layout.moment(message.replace(text,' ') if text else message,project)
         if around:start,end=around
         if not text or end<=start:return {'reply':'What should the title say? For example: Add a title that says “How it works” for the first 3 seconds.','mode':'local','suggestions':[]}
-        return {**_title_proposal(app,project,{'text':text,'start':start,'end':end},message),'mode':'local'}
+        return {**_title_proposal(app,project,{'text':text,'start':start,'end':end,'style':lesson_layout.clear_title_style(project,start,end)},message),'mode':'local'}
     except ValueError as error:return {'reply':str(error),'mode':'local','suggestions':[]}
 
 

@@ -153,6 +153,18 @@ class Lessons(Base):
         cue = next(c for c in captions.timeline(self.p) if c["text"] == "Hi")
         self.assertAlmostEqual(cue["end"], self.clips("boat")[0]["start"])
 
+    def test_lesson_text_stays_clear_of_the_presenter_and_other_titles(self):
+        self.p["tracks"][0]["clips"] = [{"id": "b", "mediaId": "boat", "start": 0, "in": 0, "out": 5, "color": {"temperature": .9}}]
+        self.apply(self.chat("Make a lesson with my presenter, a title that says “Hi” and captions"))
+        soft = next(c for t in self.p["tracks"] for c in t["clips"] if c.get("lessonBackdrop"))
+        self.assertNotIn("temperature", soft["color"]); self.assertEqual(self.clips("boat")[0]["color"], {"temperature": .9})
+        mask = self.clips("avatar")[1]["mask"]; spoken = next(c for c in captions.timeline(self.p) if c["origin"] == "transcript")
+        self.assertLess(50 + spoken["style"]["width"] / 2, mask["x"] - mask["width"] / 2)
+        self.assertEqual(spoken["style"]["background_opacity"], .6)
+        self.apply(self.chat("Viewers should see the words Paper boats before the boat appears"))
+        first, second = (next(c["style"] for c in captions.timeline(self.p) if c["text"] == text) for text in ("Hi", "Paper boats"))
+        self.assertEqual(first["x"], second["x"]); self.assertGreater(first["y"] - second["y"], 20)
+
     def test_presenter_by_name(self):
         self.apply(self.chat("Have Vero talk us through the boat from the top left"))
         self.assertLess(self.clips("avatar")[1]["position"]["x"], 0); self.assertLess(self.clips("avatar")[1]["position"]["y"], 0)

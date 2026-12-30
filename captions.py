@@ -104,6 +104,8 @@ def create(project,clip_ids,mode='transcript',text='',display='phrase',append=Fa
             if not str(caption_text).strip() and not draft:raise ValueError('Write the caption text first')
             groups=[{'text':str(caption_text).strip(),'low':c['in'],'high':c['out'],'ids':[]}]
         else:
+            import lesson_layout
+            layer_style=layer_style or lesson_layout.caption_style(project)
             words=m.get('transcript',{}).get('words',[])
             for i,w in enumerate(words):w.setdefault('id',word_id(w,i))
             eligible=[(i,w) for i,w in enumerate(words) if w['start']<c['out'] and w['end']>c['in']]
