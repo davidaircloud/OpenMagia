@@ -47,6 +47,14 @@ class SettingsTests(unittest.TestCase):
                 log(line)
         report.assert_called_once_with("denoising avatar", 12, 24)
 
+    def test_runtime_source_must_match_its_checksum(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict("sys.modules", {"certifi": mock.Mock(where=lambda: None)}), \
+                mock.patch("urllib.request.urlopen") as download:
+            download.return_value.__enter__.return_value.read.return_value = b"something else"
+            with self.assertRaisesRegex(RuntimeError, "checksum"):
+                avatar_worker.install_source(*avatar_models.RUNTIME_SOURCE, Path(folder) / "source")
+            self.assertFalse((Path(folder) / "source").exists())
+
     def test_magia_answers_what_it_can_do(self):
         self.assertEqual(magia_intent.capability_question("Can you make a talking avatar?"), "avatar")
 

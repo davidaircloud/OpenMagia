@@ -18,7 +18,10 @@ NAME = "LongCat Avatar"
 SOURCE = "https://huggingface.co/fedeinfe/LongCat-Video-Avatar-1.6-MLX-bf16"
 WEIGHTS = {"LongCat-Video-Avatar-1.6-MLX-bf16": ("fedeinfe/LongCat-Video-Avatar-1.6-MLX-bf16",
                                                "1b50a7c3da6ac14ba31c190864248fef7d692943")}
-RECEIPT = {"runtime": "longcat-avatar-mlx 2ab5b417", "revisions": {key: value[1] for key, value in WEIGHTS.items()}}
+# Upstream's package metadata leaves out its avatar module, so the pinned source is used directly.
+RUNTIME_SOURCE = ("https://github.com/fedeinfe/longcat-avatar-mlx/archive/2ab5b417473aea7fb9fbbb7323fdb94831132de0.tar.gz",
+                  "b2c37e702b522c57f347ceee5b3fbe164fa4a4fcf91cc02979ca7157001ece58")
+RECEIPT = {"runtime": "longcat-avatar-mlx 2ab5b417 source", "revisions": {key: value[1] for key, value in WEIGHTS.items()}}
 
 FPS, SEGMENT, OVERLAP, STEPS = 25, 93, 13, 8
 MIN_SECONDS, MAX_SECONDS = 1, 120
@@ -55,7 +58,8 @@ def environment():
 
 
 def install(report):
-    return mlx_addon.install(home(), NAME, RECEIPT, LOCK, WORKER, WEIGHTS, report)
+    return mlx_addon.install(home(), NAME, RECEIPT, LOCK, WORKER, WEIGHTS, report,
+                             prepare=("source", *RUNTIME_SOURCE, home() / "source"))
 
 
 def command(request_file):
@@ -103,7 +107,7 @@ def frame_size(width, height, resolution):
 
 def build_request(prompt, params, image, image_path, audio_path, seconds, output):
     height, width = frame_size(image.get("w"), image.get("h"), params["resolution"])
-    return {"weights": str(home() / "models" / next(iter(WEIGHTS))), "image": str(image_path), "audio": str(audio_path),
+    return {"source": str(home() / "source"), "weights": str(home() / "models" / next(iter(WEIGHTS))), "image": str(image_path), "audio": str(audio_path),
             "prompt": re.sub(r"\s+", " ", str(prompt or "")).strip() or DEFAULT_PROMPT, "seconds": seconds,
             "height": height, "width": width, "seed": params["seed"], "output": str(output),
             # Decoding in tiles is what makes the larger sizes fit in 64 GB.

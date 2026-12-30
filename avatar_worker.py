@@ -1,15 +1,21 @@
 """Makes one talking video inside the avatar add-on's own Python, then exits.
 
+    avatar_worker.py source URL SHA256 FOLDER
     avatar_worker.py download REPOSITORY REVISION FOLDER
     avatar_worker.py generate REQUEST.json
 
 Progress is one JSON object per line on stdout.
 """
+import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
 
 FPS = 25
 
@@ -45,7 +51,29 @@ def write_video(frames, audio, output, seconds):
         raise RuntimeError("FFmpeg could not write the avatar video.")
 
 
+def install_source(url, sha256, folder):
+    """Unpack the pinned runtime source, then prove that it loads."""
+    import ssl
+    from urllib.request import urlopen
+    import certifi
+    with urlopen(url, timeout=120, context=ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE") or certifi.where())) as response:
+        data = response.read()
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise RuntimeError("The avatar runtime download did not match its expected checksum.")
+    folder = Path(folder)
+    unpacked = folder.with_name("source-new")
+    shutil.rmtree(unpacked, ignore_errors=True)
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        archive.extractall(unpacked, filter="data")
+    shutil.rmtree(folder, ignore_errors=True)
+    next(unpacked.iterdir()).rename(folder)
+    unpacked.rmdir()
+    sys.path.insert(0, str(folder))
+    import longcat_video_avatar.generation  # noqa: F401
+
+
 def generate(request):
+    sys.path.insert(0, request["source"])
     from longcat_video_avatar.generation import AvatarGenerator, ModelPaths, Settings
     report("loading avatar model")
     generator = AvatarGenerator(ModelPaths.from_variant(Path(request["weights"])), vae_tile=request["vae_tile"])
@@ -58,6 +86,8 @@ def generate(request):
 
 
 def main(arguments):
+    if arguments[0] == "source":
+        return install_source(*arguments[1:4])
     if arguments[0] == "download":
         from huggingface_hub import snapshot_download
         repository, revision, folder = arguments[1:4]

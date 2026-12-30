@@ -15,7 +15,9 @@ anyio==4.17.0 \
 certifi==2026.11.20 \
     --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f \
     --hash=sha256:af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e
-    # via requests
+    # via
+    #   -r requirements-avatar.in
+    #   requests
 cffi==2.1.1 \
     --hash=sha256:046bfc24911b37851ee1b51aab8bffe713d89c68c6a057b09484ce9fd5f69b4e \
     --hash=sha256:06c72bb76605a4b0cd0aad6930b69d4baf7dd5d806cfc409b824191099700e66 \
@@ -351,8 +353,8 @@ huggingface-hub==2.8.0 \
     --hash=sha256:4c14389247457225fa4f2eddbf59d39ec7fa5dcaec3d5d3aa641df19f443fa3e \
     --hash=sha256:e70940e7dda7b2c49d5bfe521d380501322ba9b96c33745318ffd902793c5ad6
     # via
+    #   -r requirements-avatar.in
     #   kernels
-    #   longcat-video-avatar-mlx
     #   tokenizers
     #   transformers
 idna==3.22 \
@@ -469,9 +471,6 @@ llvmlite==0.50.0 \
     --hash=sha256:f2a2cd6ec9ffcc1b7147dea0d7a49efebf17a2b434e0c2844fe175999d571eb4 \
     --hash=sha256:ffe46ef508df226e54b5fe1f7bf11122e5297bcdbb3902cc5b670a429d56ff47
     # via numba
-longcat-video-avatar-mlx @ https://github.com/fedeinfe/longcat-avatar-mlx/archive/2ab5b417473aea7fb9fbbb7323fdb94831132de0.tar.gz \
-    --hash=sha256:b2c37e702b522c57f347ceee5b3fbe164fa4a4fcf91cc02979ca7157001ece58
-    # via -r requirements-avatar.in
 markdown-it-py==4.4.0 \
     --hash=sha256:54aabf22be5c222fb6267aa11bed4c616658c7cee1ba0dc9bd87a1e3258395ad \
     --hash=sha256:fd3818d620986c906b06e15cd8d2013a55fe58c948ce1fe6f2ebf926145a0503
@@ -537,7 +536,7 @@ mlx==0.33.0 \
     --hash=sha256:f67d00e6c6454289293a47e05e187a715382a1e34713e7b79d91fabdddd94758 \
     --hash=sha256:f7c49060bf4a6c6b520fc0d71b11df8f24be02db1734439776c5f1f71120dc4c \
     --hash=sha256:f86f18d6266c8f4b3d6ec5efb7503ed1c411ef2de4c4fb8f7da5d4dc93050ad1
-    # via longcat-video-avatar-mlx
+    # via -r requirements-avatar.in
 mlx-metal==0.33.0 \
     --hash=sha256:a9d7fdb8586e99280ab25e3d9b978a00951f8147e8f23e2cec54c85bbd299fb7 \
     --hash=sha256:badd3decd5bbd9ddd905a6f35e5ac6111a72a43294acd0679b5414ab9dafc6e0 \
@@ -742,8 +741,8 @@ numpy==2.5.5 \
     --hash=sha256:fd47c92e0d1e53f9498b1a30305072434fbae6b5a305cbcab514f959e9ce0fab \
     --hash=sha256:ff5c1ab54a637c0adcdbb69ad10e5c4f1c4dedba69c0d1de383249b70c36908f
     # via
+    #   -r requirements-avatar.in
     #   librosa
-    #   longcat-video-avatar-mlx
     #   numba
     #   scikit-learn
     #   scipy
@@ -1229,7 +1228,7 @@ safetensors==0.8.0 \
     --hash=sha256:fcdd41ec4628fee5799f807c73c353629130fbd942aa23d83c623dd6c9d52d78 \
     --hash=sha256:fd6f3f93c9a0a7cc2788ee63fb763353d4bd2e89b0751bc78fcf7dda00bea774
     # via
-    #   longcat-video-avatar-mlx
+    #   -r requirements-avatar.in
     #   transformers
 scikit-learn==1.10.0 \
     --hash=sha256:0311f893b52a4938d38ee9767c0ccd64ccd853a22aae1fae7f18fec3885fce7a \

@@ -47,8 +47,11 @@ def environment(folder):
             "HF_HOME": str(folder / "cache/hf"), "HF_HUB_DISABLE_TELEMETRY": "1", "PYTHONUNBUFFERED": "1"}
 
 
-def install(folder, name, expected, lock, worker, weights, report):
-    """Install or repair one model. Returns "installed", "updated" or "current"."""
+def install(folder, name, expected, lock, worker, weights, report, prepare=None):
+    """Install or repair one model. Returns "installed", "updated" or "current".
+
+    ``prepare`` is an optional worker command that finishes the runtime and fails if it cannot load.
+    """
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
         raise ValueError(name + " requires Apple Silicon.")
     before = state(folder, expected)
@@ -82,6 +85,8 @@ def install(folder, name, expected, lock, worker, weights, report):
         run(uv, "venv", "--python", "3.12", folder / "runtime")
     report("Installing the " + name + " runtime")
     run(uv, "pip", "sync", "--require-hashes", "--python", python(folder), lock)
+    if prepare:
+        run(python(folder), "-P", worker, *prepare)
     files = {}
     for title, (repository, revision) in weights.items():
         report("Downloading " + title)
