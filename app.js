@@ -253,7 +253,7 @@ function niceStep(min) { const s = [0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60
 function timelineCanvasEnd() {
   const scroll=$('#tlScroll'),viewportSeconds=Math.max(1,((scroll&&scroll.clientWidth)||900)-LANE_OFFSET)/pxPerSec;
   const breathingRoom=Math.max(10,viewportSeconds*.5);
-  timelineViewSeconds=Math.max(timelineViewSeconds,30,viewportSeconds*2,timelineEnd()+breathingRoom+((typeof productionView!=='undefined'&&productionView.data?.requests)||[]).filter(r=>['queued','running','approved','awaiting review'].includes(r.status)).reduce((total,r)=>total+(r.shots||[]).reduce((sum,s)=>sum+(s.seconds||3),0),0));
+  timelineViewSeconds=Math.max(timelineViewSeconds,30,viewportSeconds*2,timelineEnd()+breathingRoom);
   return timelineViewSeconds;
 }
 function extendTimelineCanvas() {
@@ -936,7 +936,6 @@ function renderTimeline() {
     });
     row.appendChild(lane); rows.appendChild(row);
   }
-  renderProductionPending(rows);
   $('#playhead').onpointerdown=onPlayheadDown;
   updatePlayhead();scheduleTimelineConnections();
 }
@@ -6061,11 +6060,6 @@ function renderProductionBoard(){
  }else if(productionRequest){productionProgress(produce,productionRequest.status,productionRequest.jobs.filter(j=>['queued','running'].includes(j.status)).every(j=>j.kind==='music')?'Generating soundtrack…':'Making approved scenes…');produce.appendChild(make);}
  const latest=[...(productionView.data?.requests||[])].reverse().find(r=>r.action==='produce'),musicError=latest?.jobs.find(j=>j.kind==='music'&&j.status==='error');if(musicError){const error=document.createElement('p');error.className='productionError';error.textContent='Soundtrack failed: '+musicError.error;produce.appendChild(error);produce.appendChild(magiaChatAction('Retry soundtrack',()=>editorTool('production-retry',{scene_id:musicError.id}).then(()=>refresh(true)),'btn ghost'));}const completed=[...(productionView.data?.requests||[])].reverse().find(r=>r.action==='produce'&&r.status==='awaiting review');if(completed)produce.appendChild(magiaChatAction('Review sequence placement',()=>useProductionRequest(completed.id),'btn primary')); if(productionRequest){look.hidden=cast.hidden=true;}
  root.appendChild(produce);
-}
-
-function renderProductionPending(rows){
- const requests=productionView.data?.requests?.filter(r=>['queued','running','approved','awaiting review'].includes(r.status))||[];if(!requests.length)return;const row=div('tlrow productionPendingRow'),head=div('tlhead');head.textContent='Generation';row.appendChild(head);const lane=div('tlane');let cursor=state.tracks.flatMap(t=>t.clips).reduce((max,c)=>Math.max(max,c.start+clipDuration(c)),0);
- for(const request of requests){for(const shot of request.shots||[]){const item=div('productionPending');item.style.left=(cursor*pxPerSec)+'px';item.style.width=Math.max(80,(shot.seconds||3)*pxPerSec)+'px';item.textContent=shot.name+' · '+request.status;lane.appendChild(item);cursor+=shot.seconds||3;}}row.appendChild(lane);rows.appendChild(row);
 }
 
 function renderProductionChatJobs(host){

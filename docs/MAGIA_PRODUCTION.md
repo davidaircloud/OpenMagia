@@ -6,7 +6,7 @@ Open **Storyboard → Magia** to describe a film. Suggestion tiles offer social 
 
 Each scene has a prompt, duration, optional caption and realistic/sketch treatment. Generate image previews with an installed image model, then approve the scene cards. An explicit text-only approval is available when a preview is unnecessary. Editing scene content invalidates approval.
 
-**Produce approved scenes** prepares a confirmation showing video jobs and an optional instrumental soundtrack. The existing generation queue processes them one at a time. Media, the timeline Generation lane and Magia show progress. Completed takes remain candidates until **Review sequence placement → Apply changes**. Placement adds the new sequence, editable captions and available music after the current edit.
+**Produce approved scenes** prepares a confirmation showing video jobs and an optional instrumental soundtrack. The existing generation queue processes them one at a time. Media and Magia show progress. Completed takes remain candidates until **Review sequence placement → Apply changes**. Placement adds the new sequence, editable captions and available music after the current edit.
 
 Ask timeline Magia to extend or regenerate a selected scene. Extensions reuse unused source footage or a longer still hold when possible. Generated continuations use the last visible source frame; revised takes preserve saved prompts and references. Generation and placement are separate confirmations. A clip edited during generation is protected from replacement. Generated results remain available in Media.
 

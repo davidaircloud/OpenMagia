@@ -5,6 +5,12 @@ const assert=require('node:assert/strict');
  const browser=await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
  const page=await browser.newPage({viewport:{width:1500,height:1000}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(process.env.OPENMAGIA_TEST_URL || 'http://127.0.0.1:18730');await page.waitForFunction(()=>typeof state!=='undefined'&&state?.media?.length);await page.evaluate(()=>setHubView('editor'));
+ // Only real clips belong on the timeline: a song that went to Media once stayed here as "awaiting review".
+ assert.deepEqual(await page.evaluate(()=>{
+  const saved=productionView.data;productionView.data={...(saved||{}),requests:[{id:'r',action:'media',kind:'music',status:'awaiting review',jobs:[],shots:[{id:'s',name:'Finished song',seconds:30}]}]};
+  renderTimeline();const text=document.querySelector('#timelineMagiaSheet')&&[...document.querySelectorAll('.tlrow')].map(r=>r.textContent).join(' ');productionView.data=saved;renderTimeline();
+  return [/Finished song|awaiting review/.test(text),text.length>0];
+ }),[false,true]);
  const drag=await page.evaluate(async()=>{
   const c=findClip('c'),tr=state.tracks.find(t=>t.clips.includes(c)),el=clipElById(c.id),r=el.getBoundingClientRect();
   let paints=0;const original=positionClip;positionClip=(...args)=>{paints++;original(...args)};
