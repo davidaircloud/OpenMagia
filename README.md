@@ -234,3 +234,37 @@ an older install keeps working and Check for updates in Settings → Models upgr
 (the new release downloads its own model files). Weights live in addons/ace-music; the
 upstream installer manages its Python runtime in the user application support folder.
 Code is Apache-2.0 and weights use the [ACE Music community license](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE).
+
+### VoxCPM2 and Qwen3-TTS speech
+
+On Apple Silicon with macOS 15 or later, install either speech model, or both, in
+Settings → Models → Available. In Generate, choose **Speech**, write the script, then
+clone a voice from a recording in Media or describe a new voice in words. Only clone
+your own voice or one you have permission to use.
+
+VoxCPM2 also follows a written delivery such as "whispering, out of breath". Qwen3-TTS
+follows the tone of the recording instead. One model is active at a time: choose **Use**
+in the Speech group, or open a generated take's properties and choose **Run same with**
+the other model. That switches the active model and fills Generate with the same script,
+voice and seed; nothing runs until you generate.
+
+Allow roughly 5 GB of disk space for VoxCPM2 and 8 GB for Qwen3-TTS. Both run through
+[mlx-audio](https://github.com/Blaizzy/mlx-audio), stay in their own folder under `addons/`,
+and are Apache-2.0.
+
+### LongCat Avatar
+
+On Apple Silicon with macOS 15 or later and at least 64 GB of memory, install LongCat
+Avatar in Settings → Models → Available. In Generate, choose **Avatar**, add a portrait
+and a take from Speech or any recording up to 2 minutes, and generate. The portrait says
+that audio word for word with matching lips. If the speech is already on the timeline,
+the avatar is placed over it, muted, so the voice plays once.
+
+Then ask Magia: "Make a lesson where my presenter explains the paper boat clip, with a
+title that says “How AI makes video” and captions." The presenter opens large,
+moves to a corner while the material plays, then returns. This layout doesn't need a
+language model, and agents can use it through `propose_lesson_layout`.
+
+Each 3 seconds of speech is one part and can take several minutes at Standard 480p. Use
+only your own likeness, an original character, or someone who gave you permission. The
+download is about 52 GB. Code and weights use the MIT license.

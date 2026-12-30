@@ -90,11 +90,16 @@ def capabilities(app):
     image=next((m['id'] for m in images if m['id']==selected and m['ready']),next((m['id'] for m in images if m['ready']),None))
     try:music=app.yue_music_state();music_ready=bool(music.get('ready') or music.get('available') or music.get('worker_ready'))
     except Exception:music_ready=False
+    try:speech=app.speech_engine_state()
+    except Exception:speech={'ready':False,'active':None,'models':[]}
+    try:
+        import avatar_models;avatar_ready=bool(avatar_models.state()['ready'])
+    except Exception:avatar_ready=False
     if hasattr(app,'using_fastvideo') and app.using_fastvideo():
         native=bool(app.fast_video.state().get('ready'))
     engines=[{'id':H3,'ready':native,'makes':'Moving video from a scene description: people, places, camera moves, any visual style. Needs approved scenes; image previews are optional.'},
              {'id':MOTION,'ready':motion_ready(app),'makes':'Motion graphics from templates: animated words, title cards, short lists, numbers, whiteboard and flat explainer diagrams. No people, live action or camera moves; no image previews needed.'}]
-    return {'images':images,'image_model':image,'video_ready':native,'music_ready':music_ready,'selected_image':selected,'engines':engines,'resource_policy':'One image, video or music generation at a time (Huashu Motion films run on their own worker); original takes remain available.'}
+    return {'images':images,'image_model':image,'video_ready':native,'music_ready':music_ready,'speech_ready':bool(speech['ready']),'speech_model':speech['active'],'speech_models':[{'id':m['id'],'ready':m['ready']} for m in speech['models']],'avatar_ready':avatar_ready,'selected_image':selected,'engines':engines,'resource_policy':'One image, video, music, speech or avatar generation at a time (Huashu Motion films run on their own worker); original takes remain available.'}
 
 def view(app,project):
     board=copy.deepcopy(project.get('productionBoard'));scenes={s['id']:s for s in project.get('scenes',[])};media={m['id']:m for m in project.get('media',[])}

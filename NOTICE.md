@@ -52,6 +52,23 @@ OpenMagia would not exist without them.
 - Note: OpenMagia runs the documented `--backend torch-eager` path. The CUDA-only
   accelerations (`vllm`, flash/quantized kernels) are not used on Apple Silicon.
 
+### VoxCPM2 and Qwen3-TTS speech
+- Upstream: <https://github.com/OpenBMB/VoxCPM> and <https://github.com/QwenLM/Qwen3-TTS>
+- Models: `mlx-community/VoxCPM2-8bit`, `mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit` and
+  `mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit`, downloaded at install time
+- License: Apache License 2.0
+- Runtime: [mlx-audio](https://github.com/Blaizzy/mlx-audio), MIT License
+- Role: optional speech backends for voice cloning and designed voices, run by
+  `speech_worker.py` inside each add-on's own Python environment.
+
+### LongCat-Video-Avatar 1.6
+- Upstream: <https://github.com/meituan-longcat/LongCat-Video>
+- Weights: `fedeinfe/LongCat-Video-Avatar-1.6-MLX-bf16`, downloaded at install time
+- Runtime: [longcat-avatar-mlx](https://github.com/fedeinfe/longcat-avatar-mlx), a fork of
+  [xocialize/longcat-avatar-mlx](https://github.com/xocialize/longcat-avatar-mlx), © 2026 xocialize / MVS Collective
+- License: MIT for the code and the weights
+- Role: optional lip-synced avatar backend, run by `avatar_worker.py` in its own Python environment.
+
 ### MiniMax-H3 checkpoints
 - Source: <https://huggingface.co/MiniMaxAI/MiniMax-H3>
 - Copyright © MiniMax AI. The checkpoints are downloaded at install time and

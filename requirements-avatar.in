@@ -1,0 +1,9 @@
+mlx
+safetensors
+huggingface_hub
+numpy
+certifi
+transformers
+librosa
+pillow
+ftfy

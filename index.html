@@ -110,7 +110,7 @@
 
     <!-- generation -->
     <div class="card" id="generate">
-      <div class="chead generateTypeHead"><label><span>Type</span><select id="genType" class="txt" aria-label="Generation type"><option value="video" selected>Video</option><option value="storyboard">Storyboard</option><option value="image">Image (Beta)</option><option value="music">Music</option></select></label></div>
+      <div class="chead generateTypeHead"><label><span>Type</span><select id="genType" class="txt" aria-label="Generation type"><option value="video" selected>Video</option><option value="storyboard">Storyboard</option><option value="image">Image (Beta)</option><option value="music">Music</option><option value="speech">Speech</option><option value="avatar">Avatar</option></select></label></div>
       <div class="generateScroll">
       <div id="generationTypeNotice" class="generationTypeNotice" hidden></div>
       <div id="modelCapabilityNotice" class="modelCapabilityNotice" role="status" hidden></div>
@@ -201,6 +201,60 @@
           <div id="musicCompile" class="musicCompile" aria-live="polite"></div>
           <div class="composerBar"><button id="musicSkillBtn" class="composerTool">✣ Skills</button><button id="musicClearBtn" class="composerTool">Clear lyrics</button></div>
         </section>
+      </div>
+      <!-- Speech scene. It keeps every setting for both speech models, so the same
+           take can be run again with the other one. -->
+      <div id="speechGenerationControls" hidden>
+      <section class="h3Composer">
+        <label class="composerPromptLabel" for="speechScript"><span>Script</span></label>
+        <textarea class="txt" id="speechScript" maxlength="5000" placeholder="Write the exact words to speak…"></textarea>
+        <div class="composerContext"><div id="speechVoiceChip" class="referenceChips"></div><button id="speechRecordingBtn" class="contextAdd" type="button">＋ Add voice recording</button></div>
+        <div class="composerBar"><button id="speechModelBtn" class="composerTool" type="button">▣ Models</button></div>
+      </section>
+      <section class="generationOptions">
+        <div class="generationGroup" id="speechDescriptionRow">
+          <div class="generationGroupHead"><span>Voice</span></div>
+          <p class="hint motionWordsHint">Describe a new voice, or add a voice recording to clone one.</p>
+          <textarea class="txt" id="speechDescription" rows="3" maxlength="500" aria-label="Voice description" placeholder="An older man with a raspy, tired voice and a dry sense of humor…"></textarea>
+        </div>
+        <div class="generationGroup" id="speechTranscriptRow" hidden>
+          <div class="generationGroupHead"><span>Words in the recording</span><button id="speechTranscribe" class="inlineRefine" type="button">✦ Transcribe</button></div>
+          <p class="hint motionWordsHint" id="speechTranscriptNote"></p>
+          <textarea class="txt" id="speechTranscript" rows="3" maxlength="1000" aria-label="Words in the recording" placeholder="The exact words spoken in the recording"></textarea>
+        </div>
+        <div class="generationGroup">
+          <div class="generationGroupHead"><span>Delivery</span><small>Optional</small></div>
+          <p class="hint motionWordsHint" id="speechDeliveryNote" hidden></p>
+          <input class="txt" id="speechDelivery" maxlength="300" aria-label="Delivery" placeholder="Excited, speaking fast">
+        </div>
+        <div class="generationGroup">
+          <div class="generationGroupHead"><span>Output</span></div>
+          <div class="generationGrid renderGrid">
+            <div class="field" id="speechGuidanceRow"><label for="speechGuidance">Guidance <span class="info" tabindex="0" role="img" aria-label="About guidance" data-tooltip="Higher follows the voice and delivery more strictly. Lower sounds more relaxed.">i</span></label><input class="txt" type="number" id="speechGuidance" value="2" min="1" max="3" step="0.1" inputmode="decimal"></div>
+            <div class="field" id="speechStepsRow"><label for="speechSteps">Steps <span class="info" tabindex="0" role="img" aria-label="About speech steps" data-tooltip="More steps can add detail and take longer.">i</span></label><input class="txt" type="number" id="speechSteps" value="10" min="4" max="30" step="1" inputmode="numeric"></div>
+            <div class="field"><label for="speechSeed">Seed <span class="info" tabindex="0" role="img" aria-label="About the seed" data-tooltip="The same script, voice and seed reproduce the same take. Change it for a new variation.">i</span></label><input class="txt" type="number" id="speechSeed" value="42" min="0" step="1" inputmode="numeric"></div>
+          </div>
+        </div>
+      </section>
+      </div>
+      <!-- Avatar scene. One portrait speaks one voice track, word for word. -->
+      <div id="avatarGenerationControls" hidden>
+      <section class="h3Composer">
+        <label class="composerPromptLabel" for="avatarPrompt"><span>Prompt</span></label>
+        <textarea class="txt" id="avatarPrompt" maxlength="2000" placeholder="Optional: describe the presenter, setting and gestures…"></textarea>
+        <div class="composerContext"><div id="avatarPortraitChip" class="referenceChips"></div><button id="avatarPortraitBtn" class="contextAdd" type="button">＋ Add portrait</button><div id="avatarVoiceChip" class="referenceChips"></div><button id="avatarVoiceBtn" class="contextAdd" type="button">＋ Add speech</button></div>
+        <div class="composerBar"><button id="avatarModelBtn" class="composerTool" type="button">▣ Models</button></div>
+      </section>
+      <section class="generationOptions">
+        <div class="generationGroup">
+          <div class="generationGroupHead"><span>Output</span></div>
+          <p class="hint motionWordsHint" id="avatarEstimate">The video is as long as its speech, up to 2 minutes.</p>
+          <div class="generationGrid outputGrid">
+            <div class="field"><label for="avatarResolution">Resolution <span class="info" tabindex="0" role="img" aria-label="About avatar resolution" data-tooltip="Standard suits an avatar shown in part of the frame. High is sharper and takes about five times longer.">i</span></label><select class="txt" id="avatarResolution"><option value="480p" selected>Standard 480p</option><option value="720p">High 720p</option></select></div>
+            <div class="field"><label for="avatarSeed">Seed <span class="info" tabindex="0" role="img" aria-label="About the seed" data-tooltip="Change it for different expressions and gestures.">i</span></label><input class="txt" type="number" id="avatarSeed" value="42" min="0" step="1" inputmode="numeric"></div>
+          </div>
+        </div>
+      </section>
       </div>
       <div class="generateFooter"><button id="genBtn" class="generatePrimary" type="button"><span>Generate scene</span><span aria-hidden="true">→</span></button></div>
       </div>

@@ -58,10 +58,10 @@ class ModelManagementTests(unittest.TestCase):
         self.assertTrue(next(item for item in state["catalog"] if item["recommended"])["installed"] is False)
 
     def test_only_integrated_backend_is_advertised_as_installable(self):
-        self.assertEqual([item["id"] for item in server.MODEL_BACKENDS], ["h3-metal", "h3mlx", "fastvideo", "ace-music", "yue2", "h3-image", "qwen-image"])
+        self.assertEqual([item["id"] for item in server.MODEL_BACKENDS], ["h3-metal", "h3mlx", "fastvideo", "ace-music", "yue2", "h3-image", "qwen-image", "voxcpm2", "qwen3-tts", "longcat-avatar"])
         # Every advertised backend states which medium it actually produces, and
         # nothing is offered as installable without an execution path behind it.
-        self.assertEqual([item.get("media") for item in server.MODEL_BACKENDS], ["video", "video", "video", "music", "music", "image", "image"])
+        self.assertEqual([item.get("media") for item in server.MODEL_BACKENDS], ["video", "video", "video", "music", "music", "image", "image", "speech", "speech", "avatar"])
         self.assertTrue(all(item.get("install_component") for item in server.MODEL_BACKENDS))
         self.assertEqual(server.MODEL_BACKENDS[0]["install_component"], "h3")
         self.assertEqual(server.MODEL_BACKENDS[1]["install_component"], "h3mlx")

@@ -6,6 +6,9 @@ generation (which feeds clips into the base track), and exports the timeline
 to a single MP4 via the NLE compositor (nle.py).
 """
 import ace_music
+import avatar_models
+import mlx_addon
+import speech_models
 import copy
 import atexit
 import continuity_repair
@@ -199,6 +202,8 @@ MODEL_BACKENDS = [
      "source":"https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo",
      "supports":["text-to-image","image-editing","image-references"],
      "media":"image", "role":"image_generation"},
+    *speech_models.backends(),
+    *avatar_models.backends(),
 ]
 
 def _load_model_registry():
@@ -497,6 +502,22 @@ def stop_local_worker():
     _music_worker["log"] = None
 
 
+def active_speech_model():
+    """The selected speech model, or the other one when only that is installed."""
+    chosen = _saved_model_sources.get("speech_model")
+    chosen = chosen if chosen in speech_models.MODELS else speech_models.DEFAULT
+    if not speech_models.state(chosen)["ready"]:
+        return next((key for key in speech_models.MODELS if speech_models.state(key)["ready"]), chosen)
+    return chosen
+
+
+def speech_engine_state():
+    models = [speech_models.state(key) for key in speech_models.MODELS]
+    active = active_speech_model()
+    return {"active": active, "models": models,
+            "ready": any(item["ready"] for item in models if item["id"] == active)}
+
+
 def yue_music_state(force=False):
     if _saved_model_sources.get("music_model") == "ace-music":
         local = ace_music.state()
@@ -648,6 +669,18 @@ def model_management_state():
             "path": str(ace_music.HOME), "managed": True, "media": "music"})
         registry["installations"] = installations
         _save_model_registry(registry)
+    for key in speech_models.MODELS:
+        if speech_models.state(key)["present"] and not any(x.get("backend_id") == key for x in installations):
+            installations.append({"id": "install-" + key, "backend_id": key, "name": speech_models.MODELS[key]["name"],
+                                  "path": str(speech_models.home(key)), "managed": True,
+                                  "receipt": [str(speech_models.home(key))], "media": "speech"})
+            registry["installations"] = installations
+            _save_model_registry(registry)
+    if avatar_models.state()["present"] and not any(x.get("backend_id") == avatar_models.MODEL_ID for x in installations):
+        installations.append({"id": "install-" + avatar_models.MODEL_ID, "backend_id": avatar_models.MODEL_ID, "name": avatar_models.NAME,
+                              "path": str(avatar_models.home()), "managed": True, "receipt": [str(avatar_models.home())], "media": "avatar"})
+        registry["installations"] = installations
+        _save_model_registry(registry)
     for item in installations:
         item["active"] = ((item.get("backend_id") == "fastvideo" and using_fastvideo()) or
                           (item.get("backend_id") == "yue2" and yue_selection()["mode"] == "local") or
@@ -668,6 +701,13 @@ def model_management_state():
             item["available"] = qwen_image.state()["ready"]
         if item.get("backend_id") == "h3-image":
             item.update(available=h3_image.state()["ready"], present=h3_image.state()["present"])
+        if item.get("backend_id") in speech_models.MODELS:
+            speech = speech_models.state(item["backend_id"])
+            item.update(available=speech["ready"], present=speech["present"],
+                        active=speech["ready"] and active_speech_model() == item["backend_id"])
+        if item.get("backend_id") == avatar_models.MODEL_ID:
+            avatar = avatar_models.state()
+            item.update(available=avatar["ready"], present=avatar["present"], active=avatar["ready"])
         if item.get("backend_id") in IMAGE_MODULES:
             item["active"] = item["available"] and active_image_model() == item["backend_id"]
     for item in installations:
@@ -763,6 +803,31 @@ def uninstall_managed_model(installation_id):
         _saved_model_sources.pop("music_model", None)
         MODEL_SOURCE_FILE.write_text(json.dumps(_saved_model_sources, indent=2) + "\n")
         return {"ok": True}
+    if item.get("backend_id") in speech_models.MODELS:
+        key = item["backend_id"]
+        if active_job or queue or model_installs.get(key, {}).get("status") == "running":
+            raise ValueError("Wait for generation and installation to finish.")
+        target = speech_models.managed_home(key)
+        if not item.get("managed") or item.get("path") != str(target) or str(target) not in item.get("receipt", []) or not speech_models.state(key)["present"]:
+            raise ValueError("No safe managed " + speech_models.MODELS[key]["name"] + " installation receipt.")
+        was_active = active_speech_model() == key
+        shutil.rmtree(target)
+        if _saved_model_sources.get("speech_model") == key:
+            _saved_model_sources.pop("speech_model")
+            MODEL_SOURCE_FILE.write_text(json.dumps(_saved_model_sources, indent=2) + "\n")
+        registry["installations"] = [x for x in items if x.get("id") != installation_id]
+        _save_model_registry(registry)
+        return {"ok": True, "removed": str(target), "active_removed": was_active}
+    if item.get("backend_id") == avatar_models.MODEL_ID:
+        if active_job or queue or model_installs.get(avatar_models.MODEL_ID, {}).get("status") == "running":
+            raise ValueError("Wait for generation and installation to finish.")
+        target = avatar_models.managed_home()
+        if not item.get("managed") or item.get("path") != str(target) or str(target) not in item.get("receipt", []) or not avatar_models.state()["present"]:
+            raise ValueError("No safe managed " + avatar_models.NAME + " installation receipt.")
+        shutil.rmtree(target)
+        registry["installations"] = [x for x in items if x.get("id") != installation_id]
+        _save_model_registry(registry)
+        return {"ok": True, "removed": str(target), "active_removed": True}
     if item.get("backend_id") == "yue2":
         stop_local_worker()
         allowed = {str(YUE_LOCAL_DIR.resolve())}
@@ -1474,7 +1539,8 @@ def select_model_source(kind, path="", endpoint="", model_id="", role="", token=
     candidate = supplied.resolve()
     music_kinds = {"music_backend", "yue_local", "yue_worker", "yue_off"}
     expected_role = "video_generation" if kind in {"h3", "h3_backend"} else (
-        "music_generation" if kind in music_kinds else "image_generation" if kind == "image_backend" else "prompt_refinement")
+        "music_generation" if kind in music_kinds else "image_generation" if kind == "image_backend" else
+        "speech_generation" if kind == "speech_backend" else "prompt_refinement")
     if role and role != expected_role:
         raise ValueError("That model is not compatible with the selected OpenMagia role.")
     if kind == "music_backend":
@@ -1485,6 +1551,12 @@ def select_model_source(kind, path="", endpoint="", model_id="", role="", token=
         _saved_model_sources["music_model"] = model_id
         MODEL_SOURCE_FILE.write_text(json.dumps(_saved_model_sources, indent=2) + "\n")
         return {"ok": True}
+    if kind == "speech_backend":
+        if model_id not in speech_models.MODELS or not speech_models.state(model_id)["ready"]:
+            raise ValueError("Install that speech model before selecting it.")
+        _saved_model_sources["speech_model"] = model_id
+        MODEL_SOURCE_FILE.write_text(json.dumps(_saved_model_sources, indent=2) + "\n")
+        return {"ok": True, "kind": kind, "speech": speech_engine_state()}
     if kind == "image_backend":
         if model_id != "h3" and (model_id not in IMAGE_MODULES or not IMAGE_MODULES[model_id].state()["ready"]):
             raise ValueError("Install that image model before selecting it.")
@@ -1762,6 +1834,22 @@ def install_model_component(component, update=False):
                 {"status": "updated", "message": "ACE Music updated to " + ace_music.VERSION} if outcome == "updated" else
                 {"status": "current", "message": "ACE Music " + ace_music.VERSION + " is installed."} if update and outcome == "current" else
                 {"status": "ready", "message": "ACE Music installed"})
+        except Exception as exc:
+            model_installs[component] = {"status": "error", "message": str(exc)}
+        return
+    if component in speech_models.MODELS or component == avatar_models.MODEL_ID:
+        speech = component in speech_models.MODELS
+        name = speech_models.MODELS[component]["name"] if speech else avatar_models.NAME
+        try:
+            if active_job or queue:
+                raise ValueError("Wait for generation to finish before installing " + name + ".")
+            def report(message):
+                model_installs[component] = {"status": "running", "message": message}
+            outcome = speech_models.install(component, report) if speech else avatar_models.install(report)
+            model_installs[component] = (
+                {"status": "updated", "message": name + " updated"} if outcome == "updated" else
+                {"status": "current", "message": name + " is installed at OpenMagia’s supported version."} if update and outcome == "current" else
+                {"status": "ready", "message": name + " installed"})
         except Exception as exc:
             model_installs[component] = {"status": "error", "message": str(exc)}
         return
@@ -2390,7 +2478,7 @@ def repair_generation_placeholders(project):
         media.append({
             "id": uuid.uuid4().hex[:10], "asset_uid": uuid.uuid4().hex[:16], "src": "",
             "name": scene.get("name", "Generated scene"),
-            "kind": ("audio" if scene.get("generation_type") == "music" else
+            "kind": ("audio" if scene.get("generation_type") in ("music", "speech") else
                      "image" if scene.get("generation_type") == "image" else "video"),
             "duration": 0, "w": scene.get("params", {}).get("width", 0),
             "h": scene.get("params", {}).get("height", 0), "hasAudio": False,
@@ -2409,7 +2497,7 @@ def repair_generation_media_integrity(project):
     changed = False
     media = project.setdefault("media", [])
     music_scene_ids = {scene.get("id") for scene in project.get("scenes", [])
-                       if scene.get("generation_type") == "music"}
+                       if scene.get("generation_type") in ("music", "speech")}
     for item in media:
         if item.get("scene_id") in music_scene_ids and item.get("kind") != "audio":
             item["kind"] = "audio"
@@ -3227,6 +3315,22 @@ def next_music_name(project):
     return f"Song {index}"
 
 
+def next_speech_name(project):
+    used = {str(s.get("name") or "") for s in project.get("scenes", [])}
+    index = 1
+    while f"Speech {index}" in used:
+        index += 1
+    return f"Speech {index}"
+
+
+def next_avatar_name(project):
+    used = {str(s.get("name") or "") for s in project.get("scenes", [])}
+    index = 1
+    while f"Avatar {index}" in used:
+        index += 1
+    return f"Avatar {index}"
+
+
 def clamp_music_params(params):
     """Music parameters: only what a YuE 2 request can actually carry.
 
@@ -3264,6 +3368,10 @@ def clamp_generation_params(params, generation_type="video"):
     """Normalize user parameters at the trust boundary."""
     if generation_type == "music":
         return clamp_music_params(params)
+    if generation_type == "speech":
+        return speech_models.clamp(params, active_speech_model())
+    if generation_type == "avatar":
+        return avatar_models.clamp(params)
     out = dict(params)
     if generation_type == "image" and out.get("image_model") == "h3-image":
         for axis in ("width", "height"):
@@ -5641,6 +5749,186 @@ def run_dedicated_image_job(scene_id, project):
         pump_sheet_queue(load_project_slug(project["slug"]))
 
 
+def run_speech_job(scene_id, project):
+    """Speak one script with a local speech model and place it on the audio track."""
+    global scene_proc, active_job
+    base = proj_dir(project["slug"])
+    output = base / "media" / f"gen-{scene_id}.wav"
+    reference = output.with_suffix(".reference.wav")
+    request_file = output.with_suffix(".request.json")
+    log_file = output.with_suffix(".log")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        scene = next(s for s in project["scenes"] if s["id"] == scene_id)
+        params = scene["params"]
+        model = params["speech_model"]
+        name = speech_models.MODELS[model]["name"]
+        if not speech_models.state(model)["ready"]:
+            raise ValueError("Install " + name + " in Settings → Models first.")
+        source = speech_models.validate(scene.get("prompt"), params, project.get("media", []))
+        transcript = ""
+        if source:
+            speech_models.prepare_reference(abs_media(project, source), reference)
+            transcript = speech_models.reference_transcript(params, source)
+        request_file.write_text(json.dumps(speech_models.build_request(
+            scene["prompt"], params, output, reference, transcript)))
+        output.unlink(missing_ok=True)
+        with log_file.open("w") as log:
+            scene_proc = subprocess.Popen(speech_models.command(model, request_file), stdout=subprocess.PIPE,
+                                          stderr=log, text=True, errors="replace", start_new_session=True,
+                                          cwd=speech_models.home(model), env=speech_models.environment(model))
+            with scene_proc.stdout as lines:
+                for line in lines:
+                    step = mlx_addon.parse_progress(line)
+                    if step:
+                        progress[scene_id] = {**step, "engine": model}
+                    else:
+                        log.write(line); log.flush()
+            code = scene_proc.wait()
+        if _music_scene_gone(project["slug"], scene_id):
+            output.unlink(missing_ok=True)
+            return
+        if code or not output.is_file():
+            raise RuntimeError(name + " could not generate this speech. " + log_file.read_text()[-1500:])
+        info = nle.probe(output)
+        with lock:
+            latest = load_project_slug(project["slug"])
+            stored = next((s for s in latest["scenes"] if s["id"] == scene_id), None)
+            if stored is None:
+                return
+            media = next((m for m in latest["media"] if m.get("scene_id") == scene_id), None)
+            if media is None:
+                media = add_media(latest, output, stored["name"], "audio", "generated")
+                media["scene_id"] = scene_id
+            media.update({"src": str(output.relative_to(base)), "name": stored["name"], "kind": "audio",
+                          "source": "generated", "status": "ready", "duration": info["duration"], "w": 0, "h": 0,
+                          "hasAudio": True, "generation": {"type": "speech", "engine": name, "prompt": stored["prompt"],
+                                                           "params": dict(params)}})
+            media.pop("error", None)
+            track = next((t for t in latest["tracks"] if t.get("kind") == "audio"), None)
+            if track is not None and info["duration"] > 0 and not stored.get("production_candidate"):
+                clip = {"id": uuid.uuid4().hex[:10], "mediaId": media["id"], "start": timeline_end(latest, track["id"]),
+                        "in": 0.0, "out": info["duration"], "muted": False, "sceneId": scene_id}
+                track["clips"].append(clip)
+                stored["clipId"] = clip["id"]
+            stored.update({"status": "ready", "error": None, "mediaId": media["id"], "media": media_url(media)})
+            save_project(latest)
+    except Exception as exc:
+        with lock:
+            latest = load_project_slug(project["slug"])
+            for item in latest["scenes"] + latest["media"]:
+                if item.get("id") == scene_id or item.get("scene_id") == scene_id:
+                    item.update({"status": "error", "error": str(exc)})
+            save_project(latest)
+    finally:
+        for temporary in (request_file, reference):
+            temporary.unlink(missing_ok=True)
+        scene_proc = None
+        active_job = None
+        progress.pop(scene_id, None)
+        pump_queue(load_project_slug(project["slug"]))
+        pump_sheet_queue(load_project_slug(project["slug"]))
+
+
+def avatar_placement(project, audio_id, duration):
+    """(track, start, muted) for a finished avatar.
+
+    When its voice is already on the timeline, the avatar goes over that clip on a
+    free video track and stays muted, so the voice is heard once and the lips match.
+    """
+    voice = next((clip for track in project["tracks"] if track.get("kind") == "audio" for clip in track["clips"]
+                  if clip.get("mediaId") == audio_id and not clip.get("in") and abs(clip_duration(clip) - duration) < 0.2), None)
+    if voice:
+        start, end = voice["start"], voice["start"] + duration
+        videos = [track for track in project["tracks"] if track.get("kind") == "video"]
+        for track in sorted(videos, key=lambda track: track["id"] != BASE_TRACK):
+            if all(clip["start"] + clip_duration(clip) <= start + 0.001 or clip["start"] >= end - 0.001 for clip in track["clips"]):
+                return track, start, True
+    return base_track(project), timeline_end(project, BASE_TRACK), False
+
+
+def run_avatar_job(scene_id, project):
+    """Make one portrait speak one voice track with the local avatar model."""
+    global scene_proc, active_job
+    base = proj_dir(project["slug"])
+    output = base / "media" / f"gen-{scene_id}.mp4"
+    voice_file = output.with_suffix(".voice.wav")
+    request_file = output.with_suffix(".request.json")
+    log_file = output.with_suffix(".log")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        scene = next(s for s in project["scenes"] if s["id"] == scene_id)
+        params = scene["params"]
+        if not avatar_models.state()["ready"]:
+            raise ValueError("Install " + avatar_models.NAME + " in Settings → Models first.")
+        image, voice = avatar_models.validate(params, project.get("media", []))
+        decoded = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(abs_media(project, voice)), "-vn", "-ac", "1",
+                                  "-ar", "48000", str(voice_file)], capture_output=True, text=True, timeout=120)
+        if decoded.returncode:
+            raise ValueError("The voice could not be read. " + decoded.stderr.strip()[-300:])
+        seconds = nle.probe(voice_file)["duration"]
+        request_file.write_text(json.dumps(avatar_models.build_request(
+            scene.get("prompt"), params, image, abs_media(project, image), voice_file, seconds, output)))
+        output.unlink(missing_ok=True)
+        with log_file.open("w") as log:
+            scene_proc = subprocess.Popen(avatar_models.command(request_file), stdout=subprocess.PIPE, stderr=log, text=True,
+                                          errors="replace", start_new_session=True, cwd=avatar_models.home(),
+                                          env=avatar_models.environment())
+            with scene_proc.stdout as lines:
+                for line in lines:
+                    step = mlx_addon.parse_progress(line)
+                    if step:
+                        progress[scene_id] = {**step, "engine": avatar_models.MODEL_ID}
+                    else:
+                        log.write(line); log.flush()
+            code = scene_proc.wait()
+        if _music_scene_gone(project["slug"], scene_id):
+            output.unlink(missing_ok=True)
+            return
+        if code or not output.is_file():
+            raise RuntimeError(avatar_models.NAME + " could not make this video. " + log_file.read_text()[-1500:])
+        info = nle.probe(output)
+        thumb = nle.make_thumb(output, base / "media" / "thumbs" / f"gen-{scene_id}.jpg")
+        with lock:
+            latest = load_project_slug(project["slug"])
+            stored = next((s for s in latest["scenes"] if s["id"] == scene_id), None)
+            if stored is None:
+                return
+            media = next((m for m in latest["media"] if m.get("scene_id") == scene_id), None)
+            if media is None:
+                media = add_media(latest, output, stored["name"], "video", "generated")
+                media["scene_id"] = scene_id
+            media.update({"src": str(output.relative_to(base)), "name": stored["name"], "kind": "video", "source": "generated",
+                          "status": "ready", "duration": info["duration"], "w": info["w"], "h": info["h"], "hasAudio": True,
+                          "generation": {"type": "avatar", "engine": avatar_models.NAME, "prompt": stored["prompt"], "params": dict(params)}})
+            media.pop("error", None)
+            if thumb:
+                media["thumb"] = f"/media/thumbs/gen-{scene_id}.jpg"
+            if not stored.get("production_candidate"):
+                track, start, muted = avatar_placement(latest, params["audio_media_id"], info["duration"])
+                clip = {"id": uuid.uuid4().hex[:10], "mediaId": media["id"], "start": start, "in": 0.0, "out": info["duration"],
+                        "zoom": 1.0, "transition": {"type": "cut", "dur": 0.0}, "muted": muted, "detached": False, "sceneId": scene_id}
+                track["clips"].append(clip)
+                stored["clipId"] = clip["id"]
+            stored.update({"status": "ready", "error": None, "mediaId": media["id"], "media": media_url(media)})
+            save_project(latest)
+    except Exception as exc:
+        with lock:
+            latest = load_project_slug(project["slug"])
+            for item in latest["scenes"] + latest["media"]:
+                if item.get("id") == scene_id or item.get("scene_id") == scene_id:
+                    item.update({"status": "error", "error": str(exc)})
+            save_project(latest)
+    finally:
+        for temporary in (request_file, voice_file):
+            temporary.unlink(missing_ok=True)
+        scene_proc = None
+        active_job = None
+        progress.pop(scene_id, None)
+        pump_queue(load_project_slug(project["slug"]))
+        pump_sheet_queue(load_project_slug(project["slug"]))
+
+
 def run_job(scene_id, project):
     global active_job, scene_proc
     # HTTP requests each load their own project snapshot. A later enqueue may
@@ -5671,6 +5959,10 @@ def run_job(scene_id, project):
 
     if music_scene:
         return run_music_job(scene_id, project)
+    if scene.get("generation_type") == "speech":
+        return run_speech_job(scene_id, project)
+    if scene.get("generation_type") == "avatar":
+        return run_avatar_job(scene_id, project)
     if scene.get("generation_type") == "image" and scene.get("image_model") in IMAGE_MODULES:
         return run_dedicated_image_job(scene_id, project)
 
@@ -6041,7 +6333,7 @@ def enqueue(scene_id, project):
                 else:
                     project["media"].append({
                         "id": uuid.uuid4().hex[:10], "asset_uid": uuid.uuid4().hex[:16], "src": "",
-                        "name": scene.get("name", "Generating image" if scene.get("generation_type") == "image" else "Generating scene"), "kind": "image" if scene.get("generation_type") == "image" else "video", "duration": 0,
+                        "name": scene.get("name", "Generating image" if scene.get("generation_type") == "image" else "Generating scene"), "kind": "audio" if scene.get("generation_type") == "speech" else "image" if scene.get("generation_type") == "image" else "video", "duration": 0,
                         "w": scene.get("params", {}).get("width", 0), "h": scene.get("params", {}).get("height", 0),
                         "hasAudio": False, "source": "generated",
                         "status": "running" if scene["status"] == "running" else "queued", "scene_id": scene_id,
@@ -6572,6 +6864,8 @@ class Handler(BaseHTTPRequestHandler):
                     "h3_image": h3_image.state(),
                     "image_model": active_image_model(),
                     "huashu_motion": motion_engine_state(),
+                    "speech": speech_engine_state(),
+                    "avatar": avatar_models.state(),
                 }
                 return self._json(out)
         if p == "/api/prompt/templates":
@@ -6722,12 +7016,16 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/models/install":
             b = self._body()
             component = str(b.get("component") or "")
-            if component not in ("h3", "h3mlx", "formatter", "runtime", "yue", "qwen-image", "fastvideo", "h3-image", "ace-music"):
+            if component not in ("h3", "h3mlx", "formatter", "runtime", "yue", "qwen-image", "fastvideo", "h3-image", "ace-music", *speech_models.MODELS, avatar_models.MODEL_ID):
                 return self._json({"error": "unknown model component"}, 400)
             if component in ("h3", "h3mlx", "fastvideo") and not b.get("accepted_license"):
                 return self._json({"error": "Accept the MiniMax H3 license before downloading."}, 400)
             if component == "ace-music" and not b.get("accepted_license"):
                 return self._json({"error": "Review the ACE Music model license before installing."}, 400)
+            if component in speech_models.MODELS and not b.get("accepted_license"):
+                return self._json({"error": "Review the " + speech_models.MODELS[component]["name"] + " license before installing."}, 400)
+            if component == avatar_models.MODEL_ID and not b.get("accepted_license"):
+                return self._json({"error": "Review the " + avatar_models.NAME + " license before installing."}, 400)
             if component == "h3-image" and not b.get("accepted_license"):
                 return self._json({"error":"Accept the MiniMax H3 Image license before downloading."}, 400)
             if component == "qwen-image" and not b.get("accepted_license"):
@@ -7263,7 +7561,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self._json({"error": str(e)}, 400)
             requested_type = str(b.get("generation_type") or "video")
-            generation_type = ("music" if requested_type == "music"
+            generation_type = (requested_type if requested_type in ("music", "speech", "avatar")
                                else "image" if requested_type == "image" else "video")
             if generation_type == "video" and using_fastvideo():
                 if not fast_video.state()["ready"]:
@@ -7290,6 +7588,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "YuE 2 takes words and style only - no Cast images, "
                                             "reference media, or frame continuation. Remove them, "
                                             "or switch back to Video."}, 400)
+            if generation_type == "speech":
+                if char_ids or reference_media_ids or b.get("source_media_id"):
+                    return self._json({"error": "Speech takes a script and one voice. Remove Cast images and references, or switch back to Video."}, 400)
+                speech_params = clamp_generation_params(b.get("params") or {}, "speech")
+                speech_model = speech_params["speech_model"]
+                if model_installs.get(speech_model, {}).get("status") == "running" or not speech_models.state(speech_model)["ready"]:
+                    return self._json({"error": "Install " + speech_models.MODELS[speech_model]["name"] + " in Settings → Models first."}, 400)
+                try:
+                    speech_models.validate(b.get("prompt"), speech_params, proj.get("media", []))
+                except ValueError as exc:
+                    return self._json({"error": str(exc)}, 400)
+            if generation_type == "avatar":
+                if char_ids or reference_media_ids or b.get("source_media_id"):
+                    return self._json({"error": "An avatar takes one portrait and one voice. Remove Cast images and references, or switch back to Video."}, 400)
+                if model_installs.get(avatar_models.MODEL_ID, {}).get("status") == "running" or not avatar_models.state()["ready"]:
+                    return self._json({"error": "Install " + avatar_models.NAME + " in Settings → Models first."}, 400)
+                try:
+                    avatar_models.validate(avatar_models.clamp(b.get("params")), proj.get("media", []))
+                except ValueError as exc:
+                    return self._json({"error": str(exc)}, 400)
             if generation_type == "image" and any(item.get("kind") == "audio_reference" for item in selected_refs):
                 return self._json({"error": "Audio references are supported for H3 video generation only. Remove the audio reference or switch to Video."}, 400)
             use_project_style = b.get("use_project_style", proj.get("style_enabled", True)) is not False
@@ -7300,6 +7618,8 @@ class Handler(BaseHTTPRequestHandler):
                 incoming_prompt, timing_repaired = retime_cut_timeline(incoming_prompt, params["frames"])
             s = {"id": sid, "name": b.get("name") or (next_image_name(proj) if generation_type == "image"
                                                       else next_music_name(proj) if generation_type == "music"
+                                                      else next_speech_name(proj) if generation_type == "speech"
+                                                      else next_avatar_name(proj) if generation_type == "avatar"
                                                       else next_scene_name(proj)),
                  "prompt": incoming_prompt,
                  "original_prompt": str(b.get("original_prompt") or b.get("prompt") or ""),

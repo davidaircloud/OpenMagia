@@ -428,6 +428,8 @@ body.nav-collapsed .sideNav{align-items:center;margin-top:14px}body.nav-collapse
 .generationGroupHead{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:14px}
 .generationGroupHead span{color:var(--ink-2);font-size:12px;font-weight:700;letter-spacing:normal;text-transform:none}
 .generationGroupHead small{color:var(--muted);font-size:12px}
+#speechDescriptionRow[hidden]+.generationGroup{border-top:0}
+#speechGenerationControls textarea.txt:not(#speechScript){height:auto;min-height:92px;padding:11px 12px;line-height:1.5;resize:vertical}
 .motionWordsHint{margin:-8px 0 12px;color:var(--muted);font-size:12px;line-height:1.45}
 .motionWordGroupHead{grid-column:1/-1;display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-top:4px;color:var(--ink-2);font-size:12px;font-weight:600}
 .motionWordGroupHead:first-child{margin-top:0}
@@ -450,7 +452,7 @@ body:not(.project-open){grid-template-rows:0 minmax(0,1fr) var(--timeline-h)}bod
 body:not(.project-open) #playhead{display:none}
 
 /* User-sized prompt surfaces */
-.projectStyleCard #genStyle{box-sizing:border-box;min-height:72px;max-height:50vh;resize:vertical!important;overflow:auto}.h3Composer :is(#genPrompt,#musicPrompt){box-sizing:border-box;min-height:150px!important;max-height:70vh!important;resize:vertical!important;overflow:auto!important}.projectStyleCard #genStyle::-webkit-resizer,.h3Composer :is(#genPrompt,#musicPrompt)::-webkit-resizer{background:linear-gradient(135deg,transparent 50%,var(--muted) 52%,var(--muted) 60%,transparent 62%)}
+.projectStyleCard #genStyle{box-sizing:border-box;min-height:72px;max-height:50vh;resize:vertical!important;overflow:auto}.h3Composer :is(#genPrompt,#musicPrompt,#speechScript,#avatarPrompt){box-sizing:border-box;min-height:150px!important;max-height:70vh!important;resize:vertical!important;overflow:auto!important}.projectStyleCard #genStyle::-webkit-resizer,.h3Composer :is(#genPrompt,#musicPrompt,#speechScript,#avatarPrompt)::-webkit-resizer{background:linear-gradient(135deg,transparent 50%,var(--muted) 52%,var(--muted) 60%,transparent 62%)}
 
 /* Precision inspector controls */
 .inspHeadActions{display:flex;align-items:center;gap:7px}
@@ -468,10 +470,10 @@ body:not(.project-open) #playhead{display:none}
 .settingsBody{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;padding:24px 32px}.settingsCard{padding:18px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}.settingsCard h2{margin:0 0 14px;font-size:14px}.settingsCard>div{display:flex;justify-content:space-between;gap:18px;padding:10px 0;border-top:1px solid var(--line);font-size:12px}.settingsCard>div span,.settingsCard p,.settingsCard small{color:var(--ink-3);line-height:1.55}.settingsCard p{word-break:break-all;font-size:12px}.settingsCard small{display:block;margin-top:12px}
 
 /* A distinct, contained writing surface inside the composer. */
-.h3Composer :is(#genPrompt,#musicPrompt){width:calc(100% - 20px)!important;margin:10px 10px 4px!important;padding:13px!important;border:1px solid var(--control-line)!important;border-radius:9px!important;background:var(--bg-2)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.02)!important}
-.h3Composer :is(#genPrompt,#musicPrompt):focus{outline:none!important;border-color:var(--muted)!important;box-shadow:0 0 0 2px var(--accent-soft)!important}
+.h3Composer :is(#genPrompt,#musicPrompt,#speechScript,#avatarPrompt){width:calc(100% - 20px)!important;margin:10px 10px 4px!important;padding:13px!important;border:1px solid var(--control-line)!important;border-radius:9px!important;background:var(--bg-2)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.02)!important}
+.h3Composer :is(#genPrompt,#musicPrompt,#speechScript,#avatarPrompt):focus{outline:none!important;border-color:var(--muted)!important;box-shadow:0 0 0 2px var(--accent-soft)!important}
 .projectStyleCard:focus-within,.h3Composer:focus-within{border-color:#6256a3!important;box-shadow:0 0 0 2px var(--accent-soft)!important}
-.projectStyleCard #genStyle:focus,.h3Composer :is(#genPrompt,#musicPrompt):focus{outline:none!important;border-color:var(--line-2)!important;box-shadow:none!important}
+.projectStyleCard #genStyle:focus,.h3Composer :is(#genPrompt,#musicPrompt,#speechScript,#avatarPrompt):focus{outline:none!important;border-color:var(--line-2)!important;box-shadow:none!important}
 .audioFadeField{padding:12px;border:1px solid var(--control-line);border-radius:9px;background:var(--surface)}.audioFadeField>label{margin:0}.audioFadeNote{display:block;margin:4px 0 12px;color:var(--muted);font-size:12px;line-height:1.4}.audioFadeField .precisionField+.precisionField{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 
 .revealMediaBtn{width:100%;justify-content:center;border:1px solid var(--control-line);background:var(--hover);color:var(--ink)}.revealMediaBtn:hover{background:var(--line);border-color:var(--line-2)}
@@ -762,9 +764,9 @@ footer.maximized{left:82px}
 #generate>.chead{flex:0 0 auto}
 .generateScroll{flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;padding-bottom:14px}
 .generateFooter{position:relative;z-index:4;flex:0 0 auto;margin:0 -14px;padding:12px 14px;border-top:1px solid var(--control-line);background:var(--chrome);box-shadow:0 -12px 30px rgba(9,9,11,.72)}
-#videoGenerationControls{border:1px solid var(--control-line);border-radius:13px;background:var(--surface);overflow:hidden}
-#generate #videoGenerationControls .h3Composer{border:0;border-radius:0;margin-bottom:0;box-shadow:none!important}
-#videoGenerationControls:focus-within{border-color:#6256a3}
+:is(#videoGenerationControls,#speechGenerationControls,#avatarGenerationControls){border:1px solid var(--control-line);border-radius:13px;background:var(--surface);overflow:hidden}
+#generate :is(#videoGenerationControls,#speechGenerationControls,#avatarGenerationControls) .h3Composer{border:0;border-radius:0;margin-bottom:0;box-shadow:none!important}
+:is(#videoGenerationControls,#speechGenerationControls,#avatarGenerationControls):focus-within{border-color:#6256a3}
 #generate .generationOptions{margin-top:0;padding:14px;border:0;border-top:1px solid var(--line);border-radius:0;background:transparent}
 .generatePrimary{display:flex;width:100%;min-height:46px;align-items:center;justify-content:space-between;margin:0;padding:0 16px;border-radius:9px;background:var(--ink);color:var(--control);font-size:13px;font-weight:750;text-align:left}
 .generatePrimary:hover{background:#fff;transform:translateY(-1px)}

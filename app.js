@@ -1665,14 +1665,15 @@ function inspectorNameField(value, save) {
 }
 
 function generationMetadataField(m){
- const g=m.generation;if(!g||!g.prompt&&!g.lyrics&&!g.params?.lyrics)return null;
+ const g=m.generation;if(!g||g.type!=='avatar'&&!g.prompt&&!g.lyrics&&!g.params?.lyrics)return null;
  const field=div('field generationMetadata'),title=document.createElement('label');title.textContent='Generation details';field.appendChild(title);
- for(const [label,value] of [['Prompt',g.prompt],['Lyrics',g.performed_lyrics||g.lyrics||g.params?.lyrics],['Model',g.engine||g.backend||g.params?.music_model||g.model],['Seed',g.params?.seed],['Generation settings',g.params?JSON.stringify(g.params,null,2):null],['Created for',g.music_context?.purpose]]){
+ for(const [label,value] of [[g.type==='speech'?'Script':'Prompt',g.prompt],['Lyrics',g.performed_lyrics||g.lyrics||g.params?.lyrics],['Model',g.engine||g.backend||g.params?.music_model||g.model],['Seed',g.params?.seed],['Generation settings',g.params?JSON.stringify(g.params,null,2):null],['Created for',g.music_context?.purpose]]){
   if(value===undefined||value===null||value==='')continue;const details=document.createElement('details'),summary=document.createElement('summary'),text=document.createElement('p');summary.textContent=label;text.textContent=String(value);details.append(summary,text);field.appendChild(details);
  }
  if(m.kind==='audio'&&(g.performed_lyrics||g.lyrics||g.params?.lyrics)&&String(g.performed_lyrics||g.lyrics||g.params?.lyrics).split('\n').some(line=>line.trim()&&!/^\[.*\]$/.test(line.trim()))){
   field.appendChild(magiaChatAction('Use lyrics as captions',()=>{const c=state.tracks.filter(t=>t.kind==='audio').flatMap(t=>t.clips).find(c=>c.mediaId===m.id);if(!c){toast('Add this song to an audio track first','warn');return;}sel={type:'clip',id:c.id};openTimelineMagia();sendMagiaChat('Use the saved song lyrics as captions.');},'btn ghost'));
  }
+ if(g.type==='speech'&&g.params?.speech_model){const other=speechModels().find(item=>item.id!==g.params.speech_model);if(other)field.appendChild(toolButton('Run same with '+other.name,button=>runSpeechWithOtherModel(g,other,button)));}
  if(m.transcript?.lyric_coverage!==undefined){const status=document.createElement('p');status.textContent=`Lyrics aligned: ${Math.round(m.transcript.lyric_coverage*100)}%. Review word timing before export.`;field.appendChild(status);if(m.transcript.unaligned_lyrics?.length){const missing=document.createElement('p');missing.textContent='Unaligned words: '+m.transcript.unaligned_lyrics.join(' ');field.appendChild(missing);}}
  return field;
 }
@@ -1729,7 +1730,7 @@ function renderSceneInsp(body, hint, id) {
   const sc = state.scenes.find(x => x.id === id);
   if (!sc) { sel = null; return renderInspector(); }
   hint.textContent = '';
-  const isMusic=sc.generation_type==='music';
+  const isSpeech=sc.generation_type==='speech',isAvatar=sc.generation_type==='avatar',isMusic=sc.generation_type==='music'||isSpeech||isAvatar;
   body.classList.add('sceneInspector');
   if(['queued','running'].includes(sc.status))body.appendChild(generationProgressField(sc));
   if(sc.status==='error')body.appendChild(generationErrorField(sc));
@@ -1738,7 +1739,7 @@ function renderSceneInsp(body, hint, id) {
   if(isMusic&&sceneMedia&&sceneMedia.kind==='audio'){const preview=div('inspectorMediaPreview');const audio=document.createElement('audio');audio.src=mediaUrl(sceneMedia);audio.controls=true;audio.preload='metadata';preview.dataset.src=mediaUrl(sceneMedia);preview.appendChild(audio);body.appendChild(preview);}
 
   // Editable source plus immutable execution provenance.
-  const pf = div('field scenePromptField'); pf.appendChild(inspectorFieldHeading('Source prompt',sc.prompt||''));
+  const pf = div('field scenePromptField'); pf.appendChild(inspectorFieldHeading(isSpeech?'Script':'Source prompt',sc.prompt||''));
   const pta = document.createElement('textarea'); pta.className = 'txt sceneSourcePrompt'; pta.value = sc.prompt || '';
   pta.addEventListener('change', () => { const v = pta.value.trim(); if (v !== (sc.prompt || '')) api('/api/scenes/' + sc.id, { method: 'PUT', body: { prompt: v } }).then(refresh).catch(e => toast(e.message, 'err')); });
   pf.appendChild(pta); body.appendChild(pf);
@@ -1791,7 +1792,14 @@ function renderSceneInsp(body, hint, id) {
 
   // params
   const d = div('d'); d.style.cssText = 'font-size:11.5px;color:var(--muted);line-height:1.7;margin-top:4px';
-  if (sc.generation_type === 'music') {
+  if (isAvatar) {
+    const p=sc.params||{},name=id=>mediaById(id)?.name||'no longer in Media';
+    d.innerHTML='Status: <b>'+esc(sc.status||'idle')+'</b><br>Portrait: '+esc(name(p.image_media_id))+'<br>Speech: '+esc(name(p.audio_media_id))+'<br>Resolution: '+esc(p.resolution)+' · Seed: '+esc(p.seed);
+  } else if (isSpeech) {
+    const p=sc.params||{},recording=mediaById(p.voice_media_id);
+    d.innerHTML='Status: <b>'+esc(sc.status||'idle')+'</b><br>Model: '+esc(speechModelName(p.speech_model))+' · Seed: '+esc(p.seed)+
+      '<br>Voice: '+esc(p.voice==='description'?p.voice_description:recording?recording.name:'recording no longer in Media')+(p.delivery?'<br>Delivery: '+esc(p.delivery):'');
+  } else if (sc.generation_type === 'music') {
     // A song has no frames, steps, or resolution. Say what it does have.
     const mt = sc.music || {}, band = Array.isArray(mt.estimated_band) ? mt.estimated_band : [];
     d.innerHTML = 'Status: <b>' + (sc.status || 'idle') + '</b><br>Seed: ' + (sc.params && sc.params.seed) +
@@ -1808,6 +1816,7 @@ function renderSceneInsp(body, hint, id) {
     ' · Steps: ' + (sc.params && sc.params.steps) + ((!sceneMedia || sceneMedia.kind !== 'image') ? ' · Frames: ' + (sc.params && sc.params.frames) : '') +
     (sc.chain ? '<br>Chains from previous: yes' : '');
   body.appendChild(d);
+  if((isSpeech||isAvatar)&&sceneMedia){const generation=generationMetadataField(sceneMedia);if(generation)body.appendChild(generation);}
   if(sceneMedia&&!isMusic)body.appendChild(continuityStyleUpdateField(sceneMedia.id));
 }
 
@@ -1824,7 +1833,7 @@ function generationProgressField(sc){
   // YuE 2 reports token counts for its AR stages and nothing at all while decoding,
   // so "0 of 0 steps" or a fake percent would both lie. Say what the runtime said.
   const tokenStage=p.engine==='yue2'&&total<=1;
-  const progressUnit=/denois/i.test(p.phase||'')?'passes':(/load|encoder|vision/i.test(p.phase||'')?'layers':'units');
+  const progressUnit=/denois/i.test(p.phase||'')?'passes':(speechModels().some(item=>item.id===p.engine)?'parts':/load|encoder|vision/i.test(p.phase||'')?'layers':'units');
   const detail=sc.status==='queued'?'Starts automatically after the active generation.':(total>1?completed+' of '+total+' '+progressUnit+(eta!=null?' · '+fmtEstimate(eta)+' remaining':' · estimating after the next update'):(tokenStage?(completed?completed+' tokens · this stage reports no total':'Warming the YuE 2 runtime…'):'Loading the model and preparing references…'));
   card.innerHTML='<div class="generationProgressHead"><strong>'+esc(status)+'</strong></div><small>'+esc(detail)+'</small><i><b style="width:'+pct+'%"></b></i>'+(sc.status==='running'?'<small class="generationElapsed">Observed '+esc(fmtEstimate(elapsed).replace('about ',''))+'</small>':'');
   return card;
@@ -2399,11 +2408,11 @@ function renderComposerPicker() {
     $('#composerPickerTitle').textContent = 'Models';
     syncVideoModelCards();
     $('#composerPickerSubtitle').style.display = 'none';
-    const models=$('#genType').value==='image'?imageModelCards():MODEL_CATALOG.filter(m=>m.type==='Video');
-    const active=$('#genType').value==='image'?currentImageModel():selectedModel;
+    const speech=$('#genType').value==='speech',avatar=$('#genType').value==='avatar',models=avatar?avatarModelCards():speech?speechModelCards():$('#genType').value==='image'?imageModelCards():MODEL_CATALOG.filter(m=>m.type==='Video');
+    const active=avatar?engine?.avatar?.id:speech?engine?.speech?.active:$('#genType').value==='image'?currentImageModel():selectedModel;
     for (const model of models.filter(m => (m.name + ' ' + m.type + ' ' + m.detail).toLowerCase().includes(q))) {
       const b = document.createElement('button'); b.className = 'pickerRow' + (active === model.id && model.available ? ' on' : ''); b.disabled = !model.available;
-      b.innerHTML = '<span class="pickerIcon">' + (model.type === 'Video' ? '▶' : '▣') + '</span><span><strong>' + esc(model.name) + '</strong><small>' + esc(model.type + ' · ' + model.detail) + '</small></span><em>' + (!model.available ? 'Install in settings' : active === model.id ? 'Selected' : 'Select') + '</em>';
+      b.innerHTML = '<span class="pickerIcon">' + (model.type === 'Video' ? '▶' : model.type === 'Speech' ? '♫' : '▣') + '</span><span><strong>' + esc(model.name) + '</strong><small>' + esc(model.type + ' · ' + model.detail) + '</small></span><em>' + (!model.available ? 'Install in settings' : active === model.id ? 'Selected' : 'Select') + '</em>';
       b.addEventListener('click', () => { selectedPickerItem = model; renderPickerDetail(); }); wrap.appendChild(b);
     }
     return;
@@ -2499,7 +2508,7 @@ function renderPickerDetail() {
   const sourceGenerating = sourceMode && ['queued','running'].includes(item.status);
   const sourcePreview = sourceMode ? '<div class="sourceDetailPreview">' + (sourceGenerating ? '<span class="generationPending"><span></span><b>Generating media</b><small>The last frame will be used when it is ready</small></span>' : item.kind === 'image' ? '<img src="' + esc(mediaUrl(item)) + '" alt="">' : '<video src="' + esc(mediaUrl(item)) + '" muted controls preload="metadata"' + (item.thumb ? ' poster="' + esc(mediaPathUrl(item.thumb)) + '"' : '') + '></video>') + '</div>' : '';
   box.innerHTML = sourcePreview + '<span class="scopeLabel">' + (castMode ? 'Scene cast' : sourceMode ? 'Opening reference' : modelMode ? 'Model details' : styleMode ? 'Persistent project style' : 'Scene prompt skill') + '</span><h3>' + esc(title) + '</h3><p>' + esc(sourceGenerating ? 'Continue directly from this generation. OpenMagia will take its last frame when ready and locally refine the next prompt for visual continuity.' : summary) + '</p><div class="pickerPreview">' + esc(body) + '</div>' + (sourceMode && item.kind !== 'image' && !sourceGenerating ? '<div class="frameChoice"><button data-frame="first">First frame</button><button class="on" data-frame="last">Last frame</button></div>' : '') + (steps.length ? '<ul>' + steps.map(s => '<li>' + esc(s) + '</li>').join('') + '</ul>' : '') + '<div class="pickerDetailActions"><button class="btn primary" id="pickerApply"' + (modelMode && !item.available ? ' disabled' : '') + '>' + (castMode ? (selChars.has(item.id) ? 'Remove from scene' : 'Add to scene') : sourceMode ? (sourceGenerating ? 'Continue from this generating media' : 'Use as opening frame') : modelMode ? (item.available ? 'Use this model' : 'Coming soon') : styleMode ? 'Apply as project style' : 'Add to scene prompt') + '</button></div>';
-  if(modelMode)box.innerHTML='<h3>'+esc(item.name)+'</h3><p>'+esc(item.detail)+'</p><div class="pickerDetailActions"><button class="btn primary" id="pickerApply"'+(!item.available?' disabled':'')+'>'+(item.type==='Image'?'Use for images':'Use for video')+'</button></div>';
+  if(modelMode)box.innerHTML='<h3>'+esc(item.name)+'</h3><p>'+esc(item.detail)+'</p><div class="pickerDetailActions"><button class="btn primary" id="pickerApply"'+(!item.available?' disabled':'')+'>'+(item.type==='Avatar'?'Use for avatars':item.type==='Speech'?'Use for speech':item.type==='Image'?'Use for images':'Use for video')+'</button></div>';
   $$('.frameChoice button', box).forEach(b => b.addEventListener('click', () => { pendingSourceFrame = b.dataset.frame; $$('.frameChoice button', box).forEach(x => x.classList.toggle('on', x === b)); }));
   $('#pickerApply').addEventListener('click', async() => {
     if (castMode) {
@@ -2511,7 +2520,7 @@ function renderPickerDetail() {
       renderGenerate(); closeComposerPicker();
     }
     else if (sourceMode) { sourceSelection = { mediaId:item.id, frame:pendingSourceFrame, name:item.name }; renderSourceContext(); closeComposerPicker(); }
-    else if (modelMode) { try{if(item.id==='huashu-motion')setVideoEngine('huashu-motion');else if(item.type==='Video')setVideoEngine('');if(item.type==='Image')await selectImageBackend(item.id);else if(item.backend)await api('/api/models/select',{method:'POST',body:{kind:'h3_backend',model_id:item.backend,role:'video_generation'}});else if(item.id==='music')$('#genType').value='music';await refresh();applyGenerationType();closeComposerPicker();}catch(error){toast(error.message,'err');} }
+    else if (modelMode) { try{if(item.type==='Avatar'){closeComposerPicker();return;}if(item.type==='Speech'){await selectSpeechModel(item.id);closeComposerPicker();return;}if(item.id==='huashu-motion')setVideoEngine('huashu-motion');else if(item.type==='Video')setVideoEngine('');if(item.type==='Image')await selectImageBackend(item.id);else if(item.backend)await api('/api/models/select',{method:'POST',body:{kind:'h3_backend',model_id:item.backend,role:'video_generation'}});else if(item.id==='music')$('#genType').value='music';await refresh();applyGenerationType();closeComposerPicker();}catch(error){toast(error.message,'err');} }
     else if (styleMode) applyProjectStyle(item);
     else if(composerPickerMode==='music-skills'){if(musicSkillId!==item.id)musicSkillCustomization='';musicSkillId=item.id;renderMusicSkills();compileMusicPreview(true);closeComposerPicker();$('#musicPrompt').focus();}
     else { activePromptSkill = item; renderActivePromptSkill(); closeComposerPicker(); $('#genPrompt').focus(); }
@@ -3081,7 +3090,7 @@ function applyGenerationType() {
   const type=select.value||'video';
   button.closest('.generateFooter').hidden=type==='storyboard';
   if(!select.value)select.value='video';
-  const isVideo=type==='video'||type==='motion',isImage=type==='image',isStoryboard=type==='storyboard',isMusic=type==='music';
+  const isVideo=type==='video'||type==='motion',isImage=type==='image',isStoryboard=type==='storyboard',isMusic=type==='music',isSpeech=type==='speech',speechOk=isSpeech&&!!engine?.speech?.ready,isAvatar=type==='avatar',avatarOk=isAvatar&&!!engine?.avatar?.ready;
   notice.classList.toggle('storyboardLauncher',isStoryboard);
   const dedicatedImage=isImage&&currentImageModel()!=='h3';
   const h3Image=isImage&&currentImageModel()==='h3-image';
@@ -3095,16 +3104,18 @@ function applyGenerationType() {
   if([...$('#genResolution').options].some(option=>option.value===keepResolution))$('#genResolution').value=keepResolution;
 
   const musicBox=$('#musicGenerationControls');const musicOk=isMusic&&musicReady();
-  controls.hidden=!(isVideo||isImage);if(musicBox)musicBox.hidden=!isMusic;
-  notice.hidden=isVideo||isImage||(isMusic&&musicOk);button.disabled=!(isVideo||isImage||isMusic)||isMusic&&!musicOk||generationSubmitting;
+  controls.hidden=!(isVideo||isImage);if(musicBox)musicBox.hidden=!isMusic;$('#speechGenerationControls').hidden=!isSpeech;$('#avatarGenerationControls').hidden=!isAvatar;
+  notice.hidden=isVideo||isImage||(isMusic&&musicOk)||speechOk||avatarOk;button.disabled=!(isVideo||isImage||isMusic||isSpeech||isAvatar)||isAvatar&&!avatarOk||isMusic&&!musicOk||isSpeech&&!speechOk||generationSubmitting;
   $('#generate').classList.toggle('imageMode',isImage);$('#generate').classList.toggle('musicMode',isMusic);
   const motion=isVideo&&motionSelected();
-  button.querySelector('span').textContent=generationSubmitting?'Generating…':(isMusic?'Generate song':isImage?'Generate image':motion?'Make motion film':isVideo?'Generate scene':'Generation unavailable');
+  button.querySelector('span').textContent=generationSubmitting?'Generating…':(isMusic?'Generate song':isSpeech?'Generate speech':isAvatar?'Generate avatar':isImage?'Generate image':motion?'Make motion film':isVideo?'Generate scene':'Generation unavailable');
   $('#genPrompt').placeholder=isImage?'Describe one finished image: subject, composition, environment, lighting, materials, and exact text…':'Describe the scene, action, camera, dialogue or visible text…';
   applyMotionMode(motion);if(motion)$('#modelCapabilityNotice').hidden=true;
   if(isImage){notice.innerHTML='';sourceSelection=null;renderSourceContext();}
   else if(isStoryboard){notice.innerHTML='<button id="openStoryboardBtn" class="btn primary" type="button">Open storyboard full screen</button>';$('#openStoryboardBtn').addEventListener('click',openStoryboard);}
   else if(isMusic){notice.innerHTML=musicNoticeMarkup();const jump=$('#musicGoSettings');if(jump)jump.addEventListener('click',()=>setHubView('settings'));bindMusicComposer();compileMusicPreview(true);}
+  else if(isSpeech){if(!speechOk){notice.innerHTML='<strong>No speech model ready</strong><span>Install VoxCPM2 or Qwen3-TTS to generate speech. <button id="speechGoSettings" class="btn primary" type="button">Open Models</button></span>';$('#speechGoSettings').addEventListener('click',openSpeechModels);}syncSpeechComposer();}
+  else if(isAvatar){if(!avatarOk){notice.innerHTML='<strong>No avatar model ready</strong><span>Install LongCat Avatar to make a portrait speak. <button id="avatarGoSettings" class="btn primary" type="button">Open Models</button></span>';$('#avatarGoSettings').addEventListener('click',openSpeechModels);}syncAvatarComposer();}
 }
 
 /* YuE 2 composer. The fields here mirror the request schema and nothing else: style
@@ -3207,6 +3218,144 @@ async function generateMusic(){
   finally{generationSubmitting=false;if(button){button.removeAttribute('aria-busy');applyGenerationType();}}
 }
 
+/* Speech composer. Both models share one set of fields. A setting the active model
+   cannot use stays filled in, so switching models never loses it. */
+// speechVoice is the attached recording; without one the voice comes from its description.
+let speechBound=false,speechVoice={id:'',allowed:false};
+function speechModels(){return engine?.speech?.models||[];}
+function speechModelName(id){return speechModels().find(item=>item.id===id)?.name||id||'';}
+function speechModelCards(){const detail={voxcpm2:'Voice cloning, new voices and directed emotion · 30 languages','qwen3-tts':'Voice cloning and new voices · 10 languages'};return speechModels().map(item=>({id:item.id,name:item.name,type:'Speech',detail:detail[item.id]||'',available:item.ready}));}
+function openSpeechModels(){pendingModelTab='available';setHubView('settings');}
+async function selectSpeechModel(id){await api('/api/models/select',{method:'POST',body:{kind:'speech_backend',model_id:id,role:'speech_generation'}});await refresh(true);applyGenerationType();}
+function speechRecordings(){return (state?.media||[]).filter(m=>(!m.status||m.status==='ready')&&(m.kind==='audio'||m.kind==='video'&&m.hasAudio));}
+function speechTranscriptOf(m){return (m?.transcript?.words||[]).filter(word=>word.end<=30).map(word=>String(word.word).trim()).join(' ').slice(0,1000);}
+function setSpeechRecording(id,transcript,allowed){
+  speechVoice={id:mediaById(id)?id:'',allowed:!!allowed};
+  $('#speechTranscript').value=speechVoice.id?transcript||speechTranscriptOf(mediaById(id)):'';syncSpeechComposer();
+}
+function syncSpeechComposer(){
+  bindSpeechComposer();
+  const media=mediaById(speechVoice.id),recording=!!media,vox=engine?.speech?.active!=='qwen3-tts';
+  if(!media)speechVoice={id:'',allowed:false};
+  const wrap=$('#speechVoiceChip');wrap.innerHTML='';
+  if(media){const chip=document.createElement('button');chip.type='button';chip.className='referenceChip';chip.title='Remove voice recording';chip.innerHTML='<i class="audioReferenceIcon">♫</i><span>'+esc(media.name)+'</span><b>×</b>';chip.addEventListener('click',()=>setSpeechRecording('','',false));wrap.appendChild(chip);}
+  $('#speechRecordingBtn').textContent=recording?'＋ Change voice recording':'＋ Add voice recording';
+  $('#speechTranscriptRow').hidden=!recording;$('#speechDescriptionRow').hidden=recording;$('#speechGuidanceRow').hidden=$('#speechStepsRow').hidden=!vox;
+  const unused=recording&&!vox;$('#speechDelivery').disabled=unused;$('#speechDeliveryNote').hidden=!unused;
+  $('#speechDeliveryNote').textContent='The active model follows the tone of the recording instead. Your text is kept.';
+  const long=media&&media.duration>30;$('#speechTranscript').disabled=!!long;
+  $('#speechTranscriptNote').textContent=long?'Only the first 30 seconds are used, with the words from Transcribe.':vox&&$('#speechDelivery').value.trim()?'Delivery is used instead of these words. Clear Delivery for the closest match.':'Adding the exact words gives a closer match.';
+}
+function openSpeechRecordingSheet(){
+  const st={selected:speechVoice.id,allowed:speechVoice.allowed,q:'',browserFolder:''};
+  composerSheetTemplate({id:'speechRecording',mode:'source',title:'Add voice recording',subtitle:'One person speaking clearly, without music. 5 to 30 seconds works best; the first 30 seconds are used.',state:()=>st,
+    gallery:{folderAware:true,columns:3,heading:()=>'Recordings',small:s=>s.selected?'1 selected':'Choose one',items:speechRecordings,matches:(m,q)=>(m.name||'').toLowerCase().includes(q),searchPlaceholder:'Search recordings and folders',wrapId:'speechRecordingGridWrap',queryKey:'q',
+      gridHtml:(m,s)=>mediaCardHtml(m,{picked:s.selected===m.id,tag:s.selected===m.id?'Selected':m.kind==='audio'?'Audio':'Video',sub:fmtDur(m.duration)}),emptyText:(s,has)=>has?'No recordings match your search.':'Upload a recording to clone its voice.',
+      bindGrid:(box,s,ctl)=>$$('[data-media-card]',box).forEach(card=>card.addEventListener('click',()=>{if(s.selected!==card.dataset.mediaCard)s.allowed=false;s.selected=card.dataset.mediaCard;ctl.redraw();}))},
+    middleHtml:s=>'<input id="speechRecordingFile" type="file" accept="audio/*,video/*" hidden><button class="btn ghost characterUpload" id="speechRecordingUpload">＋ Upload a recording</button><label class="continuityOption"><input id="speechPermission" type="checkbox" '+(s.allowed?'checked':'')+'><span><b>This is my voice, or I have permission to use it</b></span></label>',
+    bindMiddle:(box,s,ctl)=>{$('#speechPermission').addEventListener('change',event=>{s.allowed=event.target.checked;});$('#speechRecordingUpload').addEventListener('click',()=>$('#speechRecordingFile').click());
+      $('#speechRecordingFile').addEventListener('change',async event=>{const file=event.target.files[0];if(!file)return;
+        try{const m=await api('/api/upload',{method:'POST',raw:file,headers:{'X-File-Name':encodeURIComponent(file.name),'Content-Type':'application/octet-stream'}});await refresh();if(speechRecordings().some(item=>item.id===m.id)){s.selected=m.id;s.allowed=false;}else toast('Choose a file that has sound','err');ctl.redraw();}
+        catch(error){toast(error.message,'err');}});},
+    actionsHtml:()=>'<div class="sheetActions"><button class="btn ghost" id="speechRecordingCancel">Cancel</button><button class="btn primary" id="speechRecordingApply">Use this voice</button></div>',
+    bindActions:(box,s,ctl)=>{$('#speechRecordingCancel').addEventListener('click',ctl.close);$('#speechRecordingApply').addEventListener('click',()=>{
+      if(!s.selected){toast('Choose a recording first','err');return;}if(!s.allowed){toast('Confirm that you can use this voice','err');$('#speechPermission').focus();return;}
+      setSpeechRecording(s.selected,s.selected===speechVoice.id?$('#speechTranscript').value:'',true);ctl.close();});}
+  });
+}
+function bindSpeechComposer(){
+  if(speechBound)return;speechBound=true;
+  $('#speechDelivery').addEventListener('input',syncSpeechComposer);
+  $('#speechModelBtn').addEventListener('click',()=>openComposerPicker('models'));
+  $('#speechRecordingBtn').addEventListener('click',openSpeechRecordingSheet);
+  $('#speechTranscribe').addEventListener('click',async()=>{const id=speechVoice.id,project=state.slug,button=$('#speechTranscribe');if(!id)return;button.disabled=true;
+    try{if(!(await editorTool('speech-status')).installed){toast('Install local speech recognition from a clip’s Subtitles panel first','warn');return;}
+      await watchEditorJob(await editorTool('transcribe',{media_id:id}),$('#speechTranscriptRow'));
+      if(state.slug!==project)return;await refresh(true);if(speechVoice.id===id){$('#speechTranscript').value=speechTranscriptOf(mediaById(id));toast('Check the words against the recording','ok');}}
+    catch(error){toast(error.message,'err');}finally{button.disabled=false;}});
+}
+function speechParams(){return {speech_model:engine.speech.active,voice:speechVoice.id?'recording':'description',voice_description:$('#speechDescription').value.trim(),voice_media_id:speechVoice.id,reference_text:$('#speechTranscript').value.trim(),delivery:$('#speechDelivery').value.trim(),voice_permission:speechVoice.allowed,guidance:+$('#speechGuidance').value||2,steps:+$('#speechSteps').value||10,seed:Number($('#speechSeed').value)||0};}
+function fillSpeechComposer(script,p){
+  $('#speechScript').value=script||'';$('#speechDescription').value=p.voice_description||'';
+  $('#speechDelivery').value=p.delivery||'';$('#speechGuidance').value=p.guidance??2;$('#speechSteps').value=p.steps??10;$('#speechSeed').value=p.seed??42;
+  setSpeechRecording(p.voice==='description'?'':p.voice_media_id||'',p.reference_text,p.voice_permission);
+}
+async function runSpeechWithOtherModel(generation,other,button){
+  if(!other.ready){toast('Install '+other.name+' in Models to compare','warn');openSpeechModels();return;}
+  button.disabled=true;
+  try{
+    const params=generation.params;await selectSpeechModel(other.id);
+    setHubView('editor');setInspectorTab('generate');$('#genType').value='speech';applyGenerationType();fillSpeechComposer(generation.prompt,params);
+    if(params.voice!=='description'&&!speechVoice.id)toast('The original recording is no longer in Media. Choose another one.','warn');
+    else toast(other.name+' is active with the same settings. Review and generate.','ok');
+    $('#genBtn').focus();
+  }finally{button.disabled=false;}
+}
+/* Avatar composer. A portrait and a voice are attached like references. */
+let avatarBound=false,avatarPortrait={id:'',allowed:false},avatarVoice='';
+function avatarModelCards(){const model=engine?.avatar;return model?[{id:model.id,name:model.name,type:'Avatar',detail:'A portrait speaks your audio with matching lips',available:model.ready}]:[];}
+function avatarPortraits(){return (state?.media||[]).filter(m=>m.kind==='image'&&(!m.status||m.status==='ready'));}
+function composerMediaChip(wrap,media,title,remove){
+  wrap.innerHTML='';if(!media)return;
+  const chip=document.createElement('button');chip.type='button';chip.className='referenceChip';chip.title=title;
+  chip.innerHTML=(media.kind==='image'?'<img src="'+esc(mediaUrl(media))+'" alt="">':'<i class="audioReferenceIcon">♫</i>')+'<span>'+esc(media.name)+'</span><b>×</b>';
+  chip.addEventListener('click',remove);wrap.appendChild(chip);
+}
+function syncAvatarComposer(){
+  if(!avatarBound){avatarBound=true;
+    $('#avatarPortraitBtn').addEventListener('click',()=>openAvatarSheet('portrait'));$('#avatarVoiceBtn').addEventListener('click',()=>openAvatarSheet('voice'));
+    $('#avatarModelBtn').addEventListener('click',()=>openComposerPicker('models'));}
+  const portrait=mediaById(avatarPortrait.id),voice=mediaById(avatarVoice);
+  if(!portrait)avatarPortrait={id:'',allowed:false};if(!voice)avatarVoice='';
+  composerMediaChip($('#avatarPortraitChip'),portrait,'Remove portrait',()=>{avatarPortrait={id:'',allowed:false};syncAvatarComposer();});
+  composerMediaChip($('#avatarVoiceChip'),voice,'Remove speech',()=>{avatarVoice='';syncAvatarComposer();});
+  $('#avatarPortraitBtn').textContent=portrait?'＋ Change portrait':'＋ Add portrait';$('#avatarVoiceBtn').textContent=voice?'＋ Change speech':'＋ Add speech';
+}
+function openAvatarSheet(kind){
+  const portrait=kind==='portrait',items=portrait?avatarPortraits:speechRecordings,noun=portrait?'portrait':'speech';
+  const st={selected:portrait?avatarPortrait.id:avatarVoice,allowed:avatarPortrait.allowed,q:'',browserFolder:''};
+  composerSheetTemplate({id:'avatarSource',mode:'source',title:portrait?'Add portrait':'Add speech',state:()=>st,
+    subtitle:portrait?'One person or character facing the camera, with the whole face visible.':'A take from Speech or any recording, up to 2 minutes. It is spoken word for word.',
+    gallery:{folderAware:true,columns:3,heading:()=>portrait?'Images':'Speech and recordings',small:s=>s.selected?'1 selected':'Choose one',items,matches:(m,q)=>(m.name||'').toLowerCase().includes(q),searchPlaceholder:portrait?'Search images and folders':'Search recordings and folders',wrapId:'avatarSourceGridWrap',queryKey:'q',
+      gridHtml:(m,s)=>mediaCardHtml(m,{picked:s.selected===m.id,tag:s.selected===m.id?'Selected':m.kind.charAt(0).toUpperCase()+m.kind.slice(1),sub:portrait?m.folder||'Media':fmtDur(m.duration)}),emptyText:(s,has)=>has?'Nothing matches your search.':portrait?'Generate or upload a portrait first.':'Generate speech or upload a recording first.',
+      bindGrid:(box,s,ctl)=>$$('[data-media-card]',box).forEach(card=>card.addEventListener('click',()=>{if(s.selected!==card.dataset.mediaCard)s.allowed=false;s.selected=card.dataset.mediaCard;ctl.redraw();}))},
+    middleHtml:s=>'<input id="avatarSourceFile" type="file" accept="'+(portrait?'image/*':'audio/*,video/*')+'" hidden><button class="btn ghost characterUpload" id="avatarSourceUpload">＋ Upload '+(portrait?'an image':'a recording')+'</button>'+(portrait?'<label class="continuityOption"><input id="avatarPermission" type="checkbox" '+(s.allowed?'checked':'')+'><span><b>This is me or an original character, or I have permission to use this likeness</b></span></label>':''),
+    bindMiddle:(box,s,ctl)=>{const permission=$('#avatarPermission');if(permission)permission.addEventListener('change',event=>{s.allowed=event.target.checked;});$('#avatarSourceUpload').addEventListener('click',()=>$('#avatarSourceFile').click());
+      $('#avatarSourceFile').addEventListener('change',async event=>{const file=event.target.files[0];if(!file)return;
+        try{const m=await api('/api/upload',{method:'POST',raw:file,headers:{'X-File-Name':encodeURIComponent(file.name),'Content-Type':'application/octet-stream'}});await refresh();if(items().some(item=>item.id===m.id)){s.selected=m.id;s.allowed=false;}else toast(portrait?'Choose an image file':'Choose a file that has sound','err');ctl.redraw();}
+        catch(error){toast(error.message,'err');}});},
+    actionsHtml:()=>'<div class="sheetActions"><button class="btn ghost" id="avatarSourceCancel">Cancel</button><button class="btn primary" id="avatarSourceApply">Use this '+noun+'</button></div>',
+    bindActions:(box,s,ctl)=>{$('#avatarSourceCancel').addEventListener('click',ctl.close);$('#avatarSourceApply').addEventListener('click',()=>{
+      if(!s.selected){toast(portrait?'Choose a portrait first':'Choose the speech first','err');return;}
+      if(portrait&&!s.allowed){toast('Confirm that you can use this likeness','err');$('#avatarPermission').focus();return;}
+      if(portrait)avatarPortrait={id:s.selected,allowed:true};else avatarVoice=s.selected;syncAvatarComposer();ctl.close();});}
+  });
+}
+async function generateAvatar(){
+  if(generationSubmitting)return;
+  if(!avatarPortrait.id){toast('Add a portrait first','err');return;}
+  if(!avatarVoice){toast('Add the speech to say first','err');return;}
+  generationSubmitting=true;const button=$('#genBtn');button.disabled=true;button.setAttribute('aria-busy','true');
+  try{const scene=await api('/api/scenes',{method:'POST',body:{generation_type:'avatar',prompt:$('#avatarPrompt').value.trim(),character_ids:[],params:{image_media_id:avatarPortrait.id,audio_media_id:avatarVoice,resolution:$('#avatarResolution').value,seed:Number($('#avatarSeed').value)||0,likeness_permission:avatarPortrait.allowed}}});
+    await api('/api/scenes/'+scene.id+'/generate',{method:'POST',body:{}});toast('Avatar queued · '+scene.name,'ok');await refresh(true);
+  }catch(error){toast(error.message,'err');}
+  finally{generationSubmitting=false;button.removeAttribute('aria-busy');applyGenerationType();}
+}
+async function generateSpeech(){
+  if(generationSubmitting)return;
+  const script=$('#speechScript').value.trim(),params=speechParams();
+  if(!script){toast('Write the words to speak first','err');return;}
+  if(params.voice==='description'&&!params.voice_description){toast('Describe the voice or add a recording first','err');return;}
+  if(params.voice==='recording'&&!params.voice_permission){toast('Confirm that you can use this voice','err');openSpeechRecordingSheet();return;}
+  generationSubmitting=true;const button=$('#genBtn');button.disabled=true;button.setAttribute('aria-busy','true');
+  try{const scene=await api('/api/scenes',{method:'POST',body:{generation_type:'speech',prompt:script,character_ids:[],params}});
+    await api('/api/scenes/'+scene.id+'/generate',{method:'POST',body:{}});
+    // The composer keeps its settings: trying another delivery or seed is the usual next step.
+    toast('Speech queued · '+scene.name,'ok');await refresh(true);
+  }catch(error){toast(error.message,'err');}
+  finally{generationSubmitting=false;button.removeAttribute('aria-busy');applyGenerationType();}
+}
+
 function canvasAspect(canvas){return canvas.width===canvas.height?'1:1':canvas.width<canvas.height?'9:16':'16:9';}
 function aspectCanvas(aspect){return aspect==='9:16'?{width:720,height:1280}:aspect==='16:9'?{width:1280,height:720}:{width:768,height:768};}
 async function setProjectAspect(aspect){const canvas=aspectCanvas(aspect);state.canvas=canvas;const select=$('#genAspect');if(select)select.value=aspect;renderHeader();renderGenerate();drawNow();try{await api('/api/project',{method:'POST',body:{canvas}});await refresh(true);}catch(error){toast(error.message,'err');}}
@@ -3258,6 +3407,8 @@ function renameScene(s) {
 
 async function generate() {
   if ($('#genType') && $('#genType').value === 'music') return generateMusic();
+  if ($('#genType') && $('#genType').value === 'speech') return generateSpeech();
+  if ($('#genType') && $('#genType').value === 'avatar') return generateAvatar();
   if (motionSelected()) return generateMotion();
   if (generationSubmitting) return;
   const generationType=$('#genType').value==='image'?'image':'video';
@@ -4589,10 +4740,10 @@ function setHubView(view) {
   if (view === 'settings') renderSettings();
 }
 
-function modelSettingsFingerprint(value){const installs=value.model_installs||{};return JSON.stringify([(value.fastvideo||{}).ready,value.h3_backend,value.image_model,value.h3_image?.ready,(value.qwen_image||{}).ready,value.h3_bin_ok,value.fl2va,value.ref2va,value.formatter,value.ffmpeg,Object.entries(installs).sort(([a],[b])=>a.localeCompare(b)).map(([id,job])=>[id,job?.status||''])]);}
+function modelSettingsFingerprint(value){const installs=value.model_installs||{};return JSON.stringify([(value.fastvideo||{}).ready,value.h3_backend,value.image_model,value.speech,value.avatar?.ready,value.h3_image?.ready,(value.qwen_image||{}).ready,value.h3_bin_ok,value.fl2va,value.ref2va,value.formatter,value.ffmpeg,Object.entries(installs).sort(([a],[b])=>a.localeCompare(b)).map(([id,job])=>[id,job?.status||''])]);}
 function updateModelInstallProgress(){
   const installs=engine.model_installs||{};
-  for(const [component,verb] of [['h3','Downloading'],['h3mlx','Installing'],['fastvideo','Installing'],['formatter','Installing'],['runtime','Installing'],['yue','Installing'],['qwen-image','Installing'],['h3-image','Installing'],['huashu-motion','Installing']]){
+  for(const [component,verb] of [['h3','Downloading'],['h3mlx','Installing'],['fastvideo','Installing'],['formatter','Installing'],['runtime','Installing'],['yue','Installing'],['qwen-image','Installing'],['h3-image','Installing'],['voxcpm2','Installing'],['qwen3-tts','Installing'],['longcat-avatar','Installing'],['huashu-motion','Installing']]){
     const job=installs[component]||{};
     if(job.status!=='running')continue;
     const label=verb+'…'+(Number.isFinite(job.progress)?' '+job.progress+'%':'');
@@ -4627,6 +4778,14 @@ function openModelLicense(item){
     $('#modelLicenseSubtitle').textContent='Review FastVideo and the distilled MiniMax H3 model terms.';
     $('#modelLicenseBody').innerHTML='<div class="licenseReview"><p>FastVideo code is Apache-2.0. FastH3 weights retain the MiniMax H3 Community License. This optional module installs separate Trim and Omni checkpoints and an isolated MLX runtime (about 170 GB including conversion sources). It supports text and image references; exact opening-frame anchors are unavailable. Generation stays local.</p><a class="btn ghost" href="https://github.com/hao-ai-lab/FastVideo/blob/main/LICENSE" target="_blank" rel="noopener">FastVideo license ↗</a><a class="btn ghost" href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE" target="_blank" rel="noopener">MiniMax H3 model license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the applicable licenses.</span></label></div>';
   }
+  if(item.media==='speech'){
+    $('#modelLicenseSubtitle').textContent='Review the '+item.name+' terms before downloading.';
+    $('#modelLicenseBody').innerHTML='<div class="licenseReview"><p>'+esc(item.name)+' code and weights are Apache-2.0, which allows commercial use. The model and its isolated MLX runtime stay in OpenMagia’s managed folder on this disk. Clone only your own voice, or a voice you have permission to use.</p><a class="btn ghost" href="'+esc(item.source)+'" target="_blank" rel="noopener">Read the model license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the model license.</span></label></div>';
+  }
+  if(item.media==='avatar'){
+    $('#modelLicenseSubtitle').textContent='Review the '+item.name+' terms before downloading.';
+    $('#modelLicenseBody').innerHTML='<div class="licenseReview"><p>'+esc(item.name)+' code and weights use the MIT license. This downloads about 52 GB and needs about 47 GB of free memory while it runs. Animate only yourself, original characters, or people who gave you permission.</p><a class="btn ghost" href="'+esc(item.source)+'" target="_blank" rel="noopener">Read the model license ↗</a><label><input id="modelLicenseAccept" type="checkbox"><span>I have read and accept the model license.</span></label></div>';
+  }
   const confirm=$('#modelLicenseConfirm');confirm.disabled=true;confirm.textContent='Accept and download';
   $('#modelLicenseAccept').addEventListener('change',event=>{confirm.disabled=!event.target.checked;});
   const sheet=$('#modelLicenseSheet');sheet.classList.add('on');sheet.setAttribute('aria-hidden','false');$('#modelLicenseClose').focus({preventScroll:true});
@@ -4638,14 +4797,14 @@ async function openModelUninstall(installationId,knownManagement=null){
   modelUninstallState={installationId,management};
   $('#modelUninstallTitle').textContent='Uninstall '+(installation.name||'model');
   $('#modelUninstallSubtitle').textContent='Remove this model and its managed files from this computer.';
-  const roleOf=item=>['qwen-image','h3-image'].includes(item.backend_id)?'image':['yue2','ace-music'].includes(item.backend_id)?'music':item.backend_id==='qwen2.5-7b'?'refinement':'video';
+  const roleOf=item=>['speech','avatar'].includes(item.media)?item.media:['qwen-image','h3-image'].includes(item.backend_id)?'image':['yue2','ace-music'].includes(item.backend_id)?'music':item.backend_id==='qwen2.5-7b'?'refinement':'video';
   const alternatives=(management.installations||[]).filter(item=>item.id!==installationId&&item.available&&roleOf(item)===roleOf(installation));
   const imageFallback=roleOf(installation)==='image'&&imageModelCards()[0].available;
   const installedChoices=alternatives.map(item=>'<div class="replacementRow"><span><b>'+esc(item.name)+'</b><small>'+esc(item.path)+'</small></span><button class="btn ghost" data-use-replacement="'+esc(item.id)+'">Use instead</button></div>').join('');
-  const medium=roleOf(installation)==='image'?'Image':installation.backend_id==='yue2'?'Music':installation.backend_id==='qwen2.5-7b'?'Prompt refinement':'Video';
+  const medium=roleOf(installation)==='speech'?'Speech':roleOf(installation)==='avatar'?'Avatar':roleOf(installation)==='image'?'Image':installation.backend_id==='yue2'?'Music':installation.backend_id==='qwen2.5-7b'?'Prompt refinement':'Video';
   $('#modelUninstallBody').innerHTML='<div class="uninstallModelSummary"><b>'+esc(installation.name)+'</b><span>'+esc(installation.path)+'</span></div>'+(installation.active?'<div class="uninstallNotice"><strong>'+(installedChoices?'Choose another '+medium.toLowerCase()+' model first':imageFallback?'Switches to '+H3_STILL_NAME:medium+' generation will be unavailable')+'</strong><p>'+(installedChoices?'Switch below, then remove this installation.':imageFallback?'Your existing images stay in the project.':'You can still edit projects and use existing media. Reinstall the model whenever you want to generate again.')+'</p></div>':'')+(installedChoices?'<section class="replacementSection"><h3>Other installed models</h3>'+installedChoices+'</section>':'');
   const confirm=$('#modelUninstallConfirm');confirm.disabled=false;confirm.textContent='Uninstall and remove files';
-  $$('[data-use-replacement]',$('#modelUninstallBody')).forEach(button=>button.addEventListener('click',async()=>{const replacement=alternatives.find(item=>item.id===button.dataset.useReplacement);if(!replacement)return;button.disabled=true;try{await api('/api/models/select',{method:'POST',body:{kind:roleOf(replacement)==='image'?'image_backend':'h3_backend',model_id:replacement.backend_id,role:roleOf(replacement)==='image'?'image_generation':'video_generation'}});toast('Using '+replacement.name,'ok');await refresh();await openModelUninstall(installationId);renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}}));
+  $$('[data-use-replacement]',$('#modelUninstallBody')).forEach(button=>button.addEventListener('click',async()=>{const replacement=alternatives.find(item=>item.id===button.dataset.useReplacement);if(!replacement)return;button.disabled=true;try{await api('/api/models/select',{method:'POST',body:roleOf(replacement)==='speech'?{kind:'speech_backend',model_id:replacement.backend_id,role:'speech_generation'}:{kind:roleOf(replacement)==='image'?'image_backend':'h3_backend',model_id:replacement.backend_id,role:roleOf(replacement)==='image'?'image_generation':'video_generation'}});toast('Using '+replacement.name,'ok');await refresh();await openModelUninstall(installationId);renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}}));
   const sheet=$('#modelUninstallSheet');sheet.classList.add('on');sheet.setAttribute('aria-hidden','false');$('#modelUninstallClose').focus({preventScroll:true});
 }
 
@@ -4656,7 +4815,7 @@ function modelDisplayName(item){
   return ({'h3-metal':'Default',h3mlx:'H3MLX',fastvideo:'FastVideo'})[item.backend_id||item.id]||item.name||'Model';
 }
 function groupModels(items, groupOf, render, listClass){
-  return Object.entries({video:'Video',image:'Image',music:'Music',refinement:'Prompt refinement'}).map(([group,title])=>{
+  return Object.entries({video:'Video',image:'Image',music:'Music',speech:'Speech',avatar:'Avatar',refinement:'Prompt refinement'}).map(([group,title])=>{
     const models=items.filter(item=>groupOf(item)===group).sort((a,b)=>Number(['h3','h3-metal'].includes(b.backend_id))-Number(['h3','h3-metal'].includes(a.backend_id)));
     return models.length?'<section class="modelGroup"><h3>'+title+'</h3><div class="'+listClass+'">'+models.map(render).join('')+'</div></section>':'';
   }).join('');
@@ -4718,13 +4877,13 @@ async function renderSettings() {
   const formatterInstall=fs.kind==='ready'?'':'<div class="modelInstallRow '+fs.kind+'"><span><b>Prompt refinement</b><small>Qwen2.5 7B · 4.7 GB</small>'+installError(fi)+'</span><strong>'+fs.label+'</strong><button class="btn ghost modelInstall" data-install-model="formatter" '+(fs.disabled?'disabled':'')+'>'+fs.button+'</button></div>';
   const runtimeInstall=rs.kind==='ready'?'':'<div class="modelInstallRow '+rs.kind+'"><span><b>Generation tools</b><small>FFmpeg</small>'+installError(ri)+'</span><strong>'+rs.label+'</strong><button class="btn ghost modelInstall" data-install-model="runtime" '+(rs.disabled?'disabled':'')+'>'+rs.button+'</button></div>';
   const music=management.music||{},musicSelection=music.selection||{},musicJob=(e.model_installs||{}).yue||{};
-  const items=(management.installations||[]).filter(item=>item.available||(['fastvideo','h3-image'].includes(item.backend_id)&&item.present));
+  const items=(management.installations||[]).filter(item=>item.available||((['fastvideo','h3-image'].includes(item.backend_id)||['speech','avatar'].includes(item.media))&&item.present));
   if(imageModelCards()[0].available)items.push({backend_id:'h3',name:H3_STILL_NAME,media:'image',available:true,active:currentImageModel()==='h3'});
   const installed=groupModels(items, modelGroup, item=>{
     const group=modelGroup(item),id=item.backend_id;
     const component=({yue2:'yue','qwen2.5-7b':'formatter','h3-metal':'h3'})[id]||id;
     const working=(e.model_installs||{})[component]?.status==='running';
-    const use=item.available&&!item.active&&(['video','image','music'].includes(group))
+    const use=item.available&&!item.active&&(['video','image','music','speech'].includes(group))
       ?'<button class="btn primary" data-use-'+group+'-backend="'+esc(id)+'">Use</button>':'';
     const manage=item.managed?'<button class="btn ghost" data-update-model="'+esc(component)+'" '+(working?'disabled':'')+'>'+(working?'Checking…':'Check for updates')+'</button><button class="btn ghost danger" data-uninstall-model="'+esc(item.id)+'">Uninstall</button>':'';
     return '<div class="managedModelRow"><span><b>'+esc(modelDisplayName(item))+'</b>'+(id==='h3'?'<small>Uses the H3 video installation</small>':'')+'</span><em>'+(working?'Downloading…':item.available?(item.active?'Active':'Installed'):'Download incomplete')+'</em><div class="managedModelActions">'+use+manage+'</div></div>';
@@ -4734,7 +4893,7 @@ async function renderSettings() {
   const legacyLoras=(management.loras||[]).map(item=>'<div class="loraRow" data-lora="'+esc(item.id)+'"><span><b>'+esc(item.name)+'</b><small>YuE 2 adapter · available in the music composer</small></span><button class="btn ghost danger" data-remove-lora>Remove file</button></div>').join('');
     body.innerHTML = magiaAgentSettingsHtml() + '<article class="settingsCard modelSettings"><div class="settingsCardHead"><div><h2>Models</h2><small>Manage generation and refinement models.</small></div></div><div class="modelManagerTabs" role="tablist"><button class="on" data-model-tab="installed">Installed</button><button data-model-tab="available">Available</button><button data-model-tab="addons">Add-ons</button><button data-model-tab="skills">Skills</button></div><section class="modelManagerPane on" data-model-pane="installed">'+installed+'<details class="modelConnect"><summary>Connect an existing model</summary><section class="modelSelection"><div class="modelSelectionHead"><span>Models already downloaded outside OpenMagia</span><button class="btn ghost" id="detectModels">Scan</button></div><div class="modelSelectionFields"><label><select id="detectedModelSelect" class="txt" aria-label="Installed model" disabled><option>Scanning…</option></select></label><label><select id="detectedModelRole" class="txt" aria-label="Model role" disabled><option>Role</option></select></label><button class="btn primary" id="useSelectedModel" disabled>Use</button></div><div id="detectedModelMeta" class="modelSelectionMeta"></div></section></details></section><section class="modelManagerPane" data-model-pane="available">'+available+'</section><section class="modelManagerPane" data-model-pane="addons"><div class="modelInstallOptions">'+formatterInstall+runtimeInstall+'<div class="modelInstallRow"><span><b>Local speech recognition</b><small>Whisper base · '+(speechStatus.installed?'Runtime installed; model downloads on first transcription':'Install from a clip’s Subtitles panel')+'</small></span></div>'+ '</div><div class="loraHead"><div><b>YuE 2 adapters</b><small>Add and select an adapter directly from the music composer. H3 adapters remain unavailable.</small></div></div>'+(legacyLoras?'<div class="loraList">'+legacyLoras+'</div>':'')+'</section><section class="modelManagerPane" data-model-pane="skills">'+engineSkillRows(engineSkills,e.model_installs||{})+'</section></article>' +
     '<article class="settingsCard aboutCard"><h2>About OpenMagia</h2><p>OpenMagia is a local-first visual workspace for composing, generating, and editing AI video.</p><div class="appVersionRow"><b>Version</b><span>'+esc(versionLabel)+'</span></div><div><b>Source code</b><a href="https://github.com/davidaircloud/OpenMagia" target="_blank" rel="noopener">GitHub repository ↗</a></div><div><b>License</b><span>AGPL-3.0-only</span></div><small>OpenMagia is free software under the GNU Affero General Public License v3.0 only and comes without warranty.</small></article>'+
-    '<article class="settingsCard noticesCard"><h2>Models and open-source notices</h2><div><b>MiniMax H3</b><span>© 2026 MiniMax · Community License</span></div><div><b>Qwen2.5 7B Instruct</b><span>Apache License 2.0</span></div><div><b>YuE 2 runtime</b><span>m-a-p · Apache License 2.0</span></div><div><b>YuE 2 model weights</b><span>m-a-p · CC BY-NC 4.0</span></div><div><b>h3.c</b><span>© 2026 Salvatore Sanfilippo · MIT</span></div><div><b>Qwen Image</b><span>Qwen Research License · noncommercial evaluation</span></div><div><b>FastVideo / FastH3</b><span>Apache-2.0 code · MiniMax H3 Community License weights · optional MLX backend</span></div><div><b>H3MLX</b><span>RobZombAI · MIT · experimental optional backend</span></div><div><b>ffmpeg-skill</b><span><a href="https://github.com/kajisho5/ffmpeg-skill/tree/v0.12.0" target="_blank" rel="noopener">v0.12.0</a> · © 2026 kajisho5 · MIT · workflow inspiration</span></div><div><b>ccv Metal kernels</b><span>© 2010 Liu Liu · BSD-3-Clause</span></div><div><b>llama.cpp / ggml</b><span>© 2023–2026 ggml authors · MIT</span></div><div><b>FFmpeg</b><span>LGPL 2.1+ / optional GPL components</span></div>'+(engineSkills.notices||[]).map(row=>'<div><b>'+esc(row.name)+'</b><span>'+esc(row.text)+'</span></div>').join('')+'<small>OpenMagia adapts ffmpeg-skill’s typed plan-before-render and verification ideas to its own non-destructive timeline model; no ffmpeg-skill source is bundled. Huashu Motion and the parts it carries (GSAP, three.js, fonts, music) are downloaded only when you install that engine skill; OpenMagia does not ship them. Full terms remain with the linked projects and model sources.</small></article>';
+    '<article class="settingsCard noticesCard"><h2>Models and open-source notices</h2><div><b>MiniMax H3</b><span>© 2026 MiniMax · Community License</span></div><div><b>Qwen2.5 7B Instruct</b><span>Apache License 2.0</span></div><div><b>YuE 2 runtime</b><span>m-a-p · Apache License 2.0</span></div><div><b>YuE 2 model weights</b><span>m-a-p · CC BY-NC 4.0</span></div><div><b>VoxCPM2</b><span>OpenBMB · Apache License 2.0 · optional speech model</span></div><div><b>Qwen3-TTS</b><span>Qwen · Apache License 2.0 · optional speech model</span></div><div><b>mlx-audio</b><span>MIT · speech runtime</span></div><div><b>LongCat-Video-Avatar</b><span>Meituan · MIT · optional avatar model</span></div><div><b>longcat-avatar-mlx</b><span>© 2026 xocialize / MVS Collective · MIT · avatar runtime</span></div><div><b>h3.c</b><span>© 2026 Salvatore Sanfilippo · MIT</span></div><div><b>Qwen Image</b><span>Qwen Research License · noncommercial evaluation</span></div><div><b>FastVideo / FastH3</b><span>Apache-2.0 code · MiniMax H3 Community License weights · optional MLX backend</span></div><div><b>H3MLX</b><span>RobZombAI · MIT · experimental optional backend</span></div><div><b>ffmpeg-skill</b><span><a href="https://github.com/kajisho5/ffmpeg-skill/tree/v0.12.0" target="_blank" rel="noopener">v0.12.0</a> · © 2026 kajisho5 · MIT · workflow inspiration</span></div><div><b>ccv Metal kernels</b><span>© 2010 Liu Liu · BSD-3-Clause</span></div><div><b>llama.cpp / ggml</b><span>© 2023–2026 ggml authors · MIT</span></div><div><b>FFmpeg</b><span>LGPL 2.1+ / optional GPL components</span></div>'+(engineSkills.notices||[]).map(row=>'<div><b>'+esc(row.name)+'</b><span>'+esc(row.text)+'</span></div>').join('')+'<small>OpenMagia adapts ffmpeg-skill’s typed plan-before-render and verification ideas to its own non-destructive timeline model; no ffmpeg-skill source is bundled. Huashu Motion and the parts it carries (GSAP, three.js, fonts, music) are downloaded only when you install that engine skill; OpenMagia does not ship them. Full terms remain with the linked projects and model sources.</small></article>';
   const appearance=document.createElement('article');appearance.className='settingsCard appearanceSettings';appearance.innerHTML='<h2>Appearance</h2><label for=appearanceTheme>Theme</label><select id=appearanceTheme class=txt><option value=dark>Dark</option><option value=light>Light</option><option value=studio>Studio</option></select>';body.prepend(appearance);const theme=appearance.querySelector('select');theme.value=document.documentElement.dataset.theme;theme.addEventListener('change',()=>{document.documentElement.dataset.theme=theme.value;localStorage.setItem('openmagiaTheme',theme.value);});
   bindMagiaAgentSettings(body).catch(error=>{const status=$('#magiaConnectionStatus');if(status)status.textContent=error.message;});
   $$('[data-model-tab]',body).forEach(tab=>tab.addEventListener('click',()=>{settingsModelTab=tab.dataset.modelTab;$$('[data-model-tab]',body).forEach(x=>x.classList.toggle('on',x===tab));$$('[data-model-pane]',body).forEach(x=>x.classList.toggle('on',x.dataset.modelPane===tab.dataset.modelTab));}));
@@ -4751,6 +4910,7 @@ async function renderSettings() {
     try{await api('/api/models/select',{method:'POST',body:{kind:'music_backend',model_id:button.dataset.useMusicBackend,role:'music_generation'}});await refresh(true);renderSettings();}
     catch(error){toast(error.message,'err');}
   }));
+  $$('[data-use-speech-backend]',body).forEach(button=>button.addEventListener('click',async()=>{button.disabled=true;try{await selectSpeechModel(button.dataset.useSpeechBackend);renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}}));
   $$('[data-use-video-backend]',body).forEach(button=>button.addEventListener('click',async()=>{button.disabled=true;try{await api('/api/models/select',{method:'POST',body:{kind:'h3_backend',model_id:button.dataset.useVideoBackend,role:'video_generation'}});toast('Video backend activated','ok');await refresh(true);renderSettings();}catch(error){button.disabled=false;toast(error.message,'err');}}));
   $$('[data-update-model]',body).forEach(button=>button.addEventListener('click',async()=>{const component=button.dataset.updateModel;button.disabled=true;try{pendingModelUpdateNotices.add(component);await api('/api/models/install',{method:'POST',body:{component,accepted_license:true,update:true}});toast('Checking for updates…','ok');await refresh(true);renderSettings();}catch(error){pendingModelUpdateNotices.delete(component);button.disabled=false;toast(error.message,'err');}}));
   $$('.loraRow',body).forEach(row=>{const id=row.dataset.lora;$('[data-remove-lora]',row).addEventListener('click',async()=>{if(!confirm('Remove this inactive LoRA file from OpenMagia?'))return;try{await api('/api/models/loras/'+id,{method:'DELETE'});toast('LoRA file removed','ok');renderSettings();}catch(error){toast(error.message,'err');}});});

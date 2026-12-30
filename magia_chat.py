@@ -26,7 +26,8 @@ def context(project, selected_id, scope):
             m=media.get(c['mediaId'],{})
             neighbors=[{'id':n['id'],'name':media.get(n['mediaId'],{}).get('name',n['id']),'source_kind':media.get(n['mediaId'],{}).get('kind'),'zoom':n.get('zoom',1),'start':n['start'],'duration':__import__('speed_map').duration(n)} for n in lane[max(0,index-1):index+2] if n['id']!=c['id']]
             all_items.append({'id':c['id'],'media_id':c['mediaId'],'name':m.get('name',c['id']),'track':track.get('name') or track['id'],'base_picture':track['id']==base,'kind':track['kind'],'start':c['start'],'duration':__import__('speed_map').duration(c),'has_audio':bool(m.get('hasAudio')),'canvas':project.get('canvas',{}),'source_kind':m.get('kind'),'source_duration':m.get('duration'),'generation':generation_context.metadata(m,project),'source_size':{'width':m.get('w'),'height':m.get('h')},'neighbors':neighbors,'settings':{key:c[key] for key in inspector_tools.FIELDS if key in c}})
-    return [c for c in all_items if scope!='selected' or c['id']==selected_id]
+    soft={c['id'] for t in project.get('tracks',[]) for c in t.get('clips',[]) if c.get('lessonBackdrop')}
+    return [c for c in all_items if (c['id'] not in soft if scope!='selected' else c['id']==selected_id)]
 
 
 CAPABILITIES = """Here’s the full editing toolkit I can use:
@@ -38,7 +39,8 @@ CAPABILITIES = """Here’s the full editing toolkit I can use:
 • Effects: blur; split, cinematic, rectangle, ellipse, circle, diamond, heart and star masks, with size, position and inversion.
 • Speed: constant speed or a speed ramp, with source anchors; timing changes do not automatically ripple neighboring clips.
 • Sound: gain, voice processing, denoise, compression and loudness normalization. Voice processing and normalization are rendered on export.
-• Captions: editable caption tracks, installed local fonts, bold/italic, position, fill/background, stroke, shadow and glow; style selected cues, clips, tracks or the whole edit.
+• Lessons: place a talking avatar with the video or image it presents, full screen then in a corner, with one voice, a title and captions.
+• Captions: titles and other on-screen text, editable caption tracks, installed local fonts, bold/italic, position, fill/background, stroke, shadow and glow; style selected cues, clips, tracks or the whole edit.
 • Subtitles and search: transcribe with word timing, show/hide subtitles, index visible content, and render accurate color previews. MCP also exposes word timing edits, SRT/VTT export and subtitle burn-in.
 • Production: plan a visual storyboard, generate sketch or realistic previews, approve scene revisions, then generate candidate videos and an optional soundtrack. Extend scenes using source handles or generate a continuation. Review placement before replacing your current edit.
 Choose a tool or describe the result you want."""
@@ -73,8 +75,75 @@ def parse_decision(text):
       for match in re.finditer(r'\{',source):
         try:value,_=decoder.raw_decode(source[match.start():])
         except json.JSONDecodeError:continue
-        if isinstance(value,dict) and any(key in value for key in ('intent','adjustments','options','tasks')):objects.append(value)
+        if isinstance(value,dict) and (any(key in value for key in ('intent','adjustments','options','tasks')) or any(isinstance(value.get(key),dict) for key in ('title','lesson'))):objects.append(value)
     return objects[-1] if objects else {}
+
+
+def mentioned(items,message):
+    """Clips the sentence names, minus those it says to leave alone."""
+    import lesson_layout
+    spared=[];kept=message
+    for match in re.finditer(r"\b(?:leave|keep|except|but not|not|without (?:changing|touching)|don.t (?:touch|change)|do not (?:touch|change))\s+([^.;,]*)",message,re.I):
+        spared.append(match[1]);kept=kept.replace(match[0],' ')
+    spared_words=set(re.findall(r'\w+',' '.join(spared).casefold()))
+    def called(item):
+        words=lesson_layout.telling_words(item)
+        if len(words)>1:return bool(lesson_layout.named([item],kept))
+        # A one-word name can be an ordinary word, so it needs "clip" or similar beside it.
+        return bool(words) and bool(re.search(r'\b'+re.escape(next(iter(words)))+r'\b\s+(?:clip|video|image|picture|photo|shot|scene)\b',kept,re.I))
+    wanted=[item for item in items if called(item)];words={word for item in wanted for word in lesson_layout.telling_words(item)}
+    left={item['id'] for item in items if (lesson_layout.telling_words(item)-words)&spared_words}
+    chosen=[item for item in (wanted or items) if item['id'] not in left]
+    return chosen or items
+
+
+class ModelUnavailable(Exception):
+    """The model never answered. The message says why, in plain words."""
+
+
+def repair_decision(value,message,inferred):
+    """Fix the harmless mistakes small models make before the strict checks run."""
+    value=dict(value);adjustments=value.get('adjustments')
+    if not isinstance(adjustments,dict):return value
+    adjustments=dict(adjustments);lower=message.casefold()
+    for key in list(adjustments):
+        # Color settings written one level too high still belong to color.
+        if key in inspector_tools.COLOR['properties']:
+            item=adjustments.pop(key)
+            if not isinstance(item,dict):adjustments['color']={**(adjustments.get('color') if isinstance(adjustments.get('color'),dict) else {}),key:item}
+        elif key in ('midtones','wheels'):adjustments.pop(key)
+    for key in ('clip_ids','tasks','options'):
+        nested=adjustments.pop(key,None)
+        if nested and not value.get(key):value[key]=nested
+    if isinstance(value.get('tasks'),list):value['tasks']=[task for task in value['tasks'] if isinstance(task,dict)]
+    # Models list every setting they know. Null means reset, so keep it only when asked.
+    if not re.search(r'reset|remove|clear|disable|turn off|undo|\bno\b|without',lower):adjustments={key:item for key,item in adjustments.items() if item is not None}
+    if adjustments.get('delete') is False:adjustments.pop('delete')
+    if 'name' in adjustments and not re.search(r'\b(?:re)?name|\blabel|\bcall',lower):adjustments.pop('name')
+    if isinstance(adjustments.get('color'),dict):adjustments['color']=sensible_color(adjustments['color'],lower,inferred.get('color') or {})
+    value['adjustments']={key:item for key,item in adjustments.items() if item!={}}
+    return value
+
+
+def sensible_color(color,lower,expected):
+    """Contrast and saturation are multipliers around 1; small models often treat 0 as neutral."""
+    color=dict(color);number=lambda item:isinstance(item,(int,float)) and not isinstance(item,bool)
+    plain=bool(expected) and not re.search(r'cinematic|moody|\blook\b|style|film|vintage|dramatic|grade',lower)
+    if plain:
+        # "Warmer and brighter" asks for those two things only.
+        asked={key for key in color if key in expected or re.search(r'\b'+key[:7],lower)}|{'enabled'}
+        if 'wheels' in expected or re.search(r'wheel|midtone',lower):asked.add('wheels')
+        else:asked.discard('wheels')
+        color={**{key:item for key,item in color.items() if key in asked},**{key:item for key,item in expected.items() if key not in color}}
+    for key in ('contrast','saturation'):
+        if number(color.get(key)) and color[key]<.6:
+            if key in expected:color[key]=expected[key]
+            elif not re.search(r'desatur|muted|mono|gr[ae]y|fade|flat|soft|less|lower|reduce|black and white',lower):color[key]=round(min(1.4,1+max(0,color[key])),3)
+    for key in ('temperature','exposure'):
+        if number(color.get(key)) and number(expected.get(key)) and color[key]*expected[key]<=0:color[key]=expected[key]
+        if number(color.get(key)) and number(expected.get(key)) and re.search(key+r'\s*(?:to|at|of|=)?\s*-?\d',lower):color[key]=expected[key]
+    if number(color.get('exposure')) and not re.search(r'exposure|stops?',lower):color['exposure']=max(-.6,min(.6,color['exposure']))
+    return color
 
 
 def decide(app,message,history,items,prior,playhead=None):
@@ -108,14 +177,21 @@ def decide(app,message,history,items,prior,playhead=None):
           'If the user asks what you can do, explain these supported features in simple language, not an edit. '
           'For recommendations assess framing, adjacent boundaries, existing animation, mixed still/video sources and sound. Framing diagnostics: '+json.dumps(assess(items))+'. Prefer centered cover for undersized pictures, short dissolves for compatible boundaries, avoid double fades. '
           'Unsupported requests (new generated content, face edits, merging source files, exact speech removal) require clarification. '
-          'Use adjustments for specific Inspector values, speed, blur, masks, animation, trimming, gain and subtitle display. All Inspector adjustment fields and ranges are in the schema below. Select clip_ids only from the supplied timeline; leave empty to use the chosen scope. Cold weather means a cooler blue grade; do not claim to generate weather. Merge only requested changes, not defaults. Keep options empty when adjustments specify the complete edit; use options only for a broader preset treatment. Use tasks to start transcribe, index-screen or color-preview jobs, with media_id and clip_id from the timeline, at most four sources per request. Enable subtitles with adjustments when transcribing. ' + 'Inspector schema: '+json.dumps(inspector_tools.ADJUSTMENTS,separators=(',',':'))+' '
+          'Use adjustments for specific Inspector values, speed, blur, masks, animation, trimming, gain and subtitle display. All Inspector adjustment fields and ranges are in the schema below. Select clip_ids only from the supplied timeline; leave empty to use the chosen scope. '+('Cold weather means a cooler blue grade; do not claim to generate weather. ' if re.search(r'cold|winter|snow|ic[ey]|frost',lower) else '')+'Merge only requested changes, not defaults. Keep options empty when adjustments specify the complete edit; use options only for a broader preset treatment. Use tasks to start transcribe, index-screen or color-preview jobs, with media_id and clip_id from the timeline, at most four sources per request. Enable subtitles with adjustments when transcribing. ' + 'Inspector schema: '+json.dumps(inspector_tools.ADJUSTMENTS,separators=(',',':'))+' '
+          'To add words on screen, return instead "title":{"text":string,"start":number,"end":number} in timeline seconds and no adjustments. '
+          'To lay out a presenter with the material they present, return instead "lesson":{"title":string,"corner":"bottom-right"|"bottom-left"|"top-right"|"top-left","captions":boolean} and no adjustments. '
           'If the message depends on prior discussion, use the conversation. '
           'Playhead (timeline seconds): '+str(playhead)+'\nTimeline: '+json.dumps(items[:30])+ '\nPrior proposal: '+json.dumps(prior or {})[:3000]+
           '\nConversation: '+json.dumps(history[-8:])[:7000]+'\nUser: '+message)
         cmd=[app.FORMATTER_BIN,'-m',app.FORMATTER_MODEL,'-p',prompt,'-n','1100','--temp','0.2','--no-display-prompt','--log-disable','--single-turn','--simple-io']
         try:
-            run=getattr(app,'run_magia_model',app.run_formatter_command)(cmd,timeout=60);value=parse_decision(run.stdout)
-            if run.returncode:raise ValueError('Model execution failed')
+            try:run=getattr(app,'run_magia_model',app.run_formatter_command)(cmd,timeout=60)
+            except ValueError as error:raise ModelUnavailable(str(error)) from None
+            if run.returncode:raise ModelUnavailable('The Magia AI engine stopped before it could answer, so I can only use built-in edits. Reinstall it in Settings → Models.')
+            value=repair_decision(parse_decision(run.stdout),message,inferred)
+            for key in ('title','lesson'):
+                if isinstance(value.get(key),dict) and value[key] and value.get('intent')!='help':
+                    return {**result,'intent':key,key:value[key],'used_model':True}
             if value.get('intent') not in ('help','clarify','edit') and (value.get('adjustments') or value.get('tasks')):value['intent']='edit'
             value.setdefault('options',[])
             if value.get('intent') not in ('help','clarify','edit') or not isinstance(value['options'],list):raise ValueError('Model response did not describe an edit')
@@ -126,6 +202,9 @@ def decide(app,message,history,items,prior,playhead=None):
                 if isinstance(value.get('tasks'),list):
                     inspector_tools.validate(inspector_tools.TASKS_SCHEMA,value['tasks']);result['tasks']=value['tasks'] or result['tasks']
                 if isinstance(value.get('clip_ids'),list):result['clip_ids']=[identifier for identifier in value['clip_ids'] if isinstance(identifier,str)]
+        except ModelUnavailable as error:
+            result=fallback
+            result['model_error']=str(error)
         except __import__('subprocess').TimeoutExpired:
             result=fallback
             result['model_error']='Your selected model took more than a minute to answer, so here are guided suggestions instead.'
@@ -250,6 +329,9 @@ def handle(app,action,body):
         import magia_intent
         intent_reply=magia_intent.chat(app,snapshot,message,body,context(snapshot,selected,scope))
         if intent_reply is not None:return intent_reply
+        import lesson_layout
+        lesson=lesson_layout.chat(app,snapshot,message,body)
+        if lesson is not None:return lesson
         import timeline_arrange
         arrangement=timeline_arrange.chat(app,snapshot,message,body)
         if arrangement is not None:return arrangement
@@ -259,6 +341,8 @@ def handle(app,action,body):
         import motion_tools
         motion_reply=motion_tools.chat(app,snapshot,message,body)
         if motion_reply is not None:return motion_reply
+        title_reply=caption_routes.title_chat(app,snapshot,message,body)
+        if title_reply is not None:return title_reply
         import production_service
         model_reply=production_service.model_storyboard_chat(app,snapshot,message,body)
         if model_reply is not None:return model_reply
@@ -281,8 +365,11 @@ def handle(app,action,body):
             items=audio;scope='selected';selected=audio[0]['id']
         if not items and question_reply(message,items) is not None:return {'reply':question_reply(message,items),'suggestions':SUGGESTIONS,'mode':'guided'}
         if not items:return {'reply':'Add a clip to the timeline first, or choose the whole edit. Then I can suggest changes.','suggestions':[],'mode':'guided'}
+        if scope=='timeline':items=mentioned(items,message)
         history=[{'role':m.get('role'),'content':str(m.get('content',''))[:1500]} for m in (body.get('messages') or [])[-10:] if isinstance(m,dict) and m.get('role') in ('user','assistant')]
         decision=({'intent':'edit','options':[],'recipe_id':'subtle','reply':'Align saved lyrics to the song audio.','used_model':False,'adjustments':{'subtitles':True},'clip_ids':[selected],'tasks':[{'action':'align-lyrics','media_id':items[0]['media_id'],'clip_id':selected}]} if lyric_request else decide(app,message,history,items,body.get('prior') or {},body.get('playhead')))
+        composed=caption_routes.model_composition(app,snapshot,message,body,decision)
+        if composed is not None:return composed
         result={'reply':((decision.get('model_error','')+'\n\n') if decision.get('model_error') else '')+decision['reply'],'suggestions':SUGGESTIONS,'mode':'local' if decision['used_model'] else 'guided'}
         if decision['intent']!='edit' or (not decision['options'] and not decision['adjustments'] and not decision['tasks']):return result
         # Do not attach audio processing to sources without sound.
@@ -364,7 +451,7 @@ def handle(app,action,body):
         if decision['adjustments'] or decision['tasks']:label=(label+' · ' if label else '')+inspector_tools.label_for(decision['adjustments'],[task for task in decision['tasks'] if task.get('clip_id') not in auto_previews])
         with app.lock:
             public=store_candidate(snapshot,candidate,summary,label,direction,scope,targets,{**request['options'],**inspector_tools.affected_categories(decision['adjustments'])},decision['adjustments'],decision['tasks'])
-        return {**result,'reply':((decision.get('model_error','')+'\n\n') if decision.get('model_error') else '')+(('\n'.join(assess(items))+'\n\n') if recommend_message(message) else '')+'Here’s a suggestion for '+public['target']+'. Review the changes below. Nothing has been applied yet.','proposal':public,'suggestions':[{'label':'Make it gentler','message':'Make this suggestion gentler.'},{'label':'Use the whole edit','message':'Use this suggestion for the whole edit.'} if scope=='selected' else {'label':'Only change color','message':'Only change color.'},{'label':'Show other ideas','message':'What else can you do?'}]}
+        return {**result,'reply':((decision['model_error']+'\n\n') if decision.get('model_error') and not decision['model_error'].startswith('I couldn’t') else '')+(('\n'.join(assess(items))+'\n\n') if recommend_message(message) else '')+'Here’s a suggestion for '+public['target']+'. Review the changes below. Nothing has been applied yet.','proposal':public,'suggestions':[{'label':'Make it gentler','message':'Make this suggestion gentler.'},{'label':'Use the whole edit','message':'Use this suggestion for the whole edit.'} if scope=='selected' else {'label':'Only change color','message':'Only change color.'},{'label':'Show other ideas','message':'What else can you do?'}]}
     with app.lock:
         project=app.load_project()
         if body.get('project')!=project['slug']:raise ValueError('The active project changed. Open Magia again.')

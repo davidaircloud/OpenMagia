@@ -16,7 +16,7 @@ TEXT={'type':'string','maxLength':128}
 POINT=obj({'id':TEXT,'at':number(0,1,'Normalized clip position, 0=start, 1=end'),'zoom':number(.1,8),'x':number(0,1,'Normalized image center'),'y':number(0,1)},('at','zoom','x','y'))
 KEYFRAMES=obj({'enabled':BOOL,'points':{'type':'array','items':POINT,'maxItems':100,'minItems':1}})
 WHEEL=obj({'x':number(-1,1,'Red/cyan axis; neutral 0'),'y':number(-1,1,'Yellow/blue axis; neutral 0')})
-COLOR=obj({'wheels':obj({key:WHEEL for key in ('shadows','midtones','highlights')}),'enabled':BOOL,'exposure':number(-2,2,'stops'),'contrast':number(0,2),'saturation':number(0,2),'temperature':number(-1,1,'Negative=cool/blue, positive=warm/amber'),'tint':number(-1,1),'highlights':number(-1,1),'shadows':number(-1,1),'input':enum('auto','rec709','pq','hlg','log'),'input_lut':nullable({'type':'string','pattern':r'^media/luts/[a-f0-9]{64}\.cube$'}),'lut':nullable({'type':'string','pattern':r'^media/luts/[a-f0-9]{64}\.cube$'})})
+COLOR=obj({'wheels':obj({key:WHEEL for key in ('shadows','midtones','highlights')}),'enabled':BOOL,'exposure':number(-2,2,'stops'),'contrast':number(0,2,'Multiplier: 1=unchanged, 1.1=slightly more'),'saturation':number(0,2,'Multiplier: 1=unchanged, 0=black and white'),'temperature':number(-1,1,'Negative=cool/blue, positive=warm/amber'),'tint':number(-1,1),'highlights':number(-1,1),'shadows':number(-1,1),'input':enum('auto','rec709','pq','hlg','log'),'input_lut':nullable({'type':'string','pattern':r'^media/luts/[a-f0-9]{64}\.cube$'}),'lut':nullable({'type':'string','pattern':r'^media/luts/[a-f0-9]{64}\.cube$'})})
 TRANSITION_ITEM=obj({'id':TEXT,'type':enum('cut','dissolve','fade','wipe','slide','circle'),'edge':enum('start','end'),'dur':number(0,60,'timeline seconds'),'enabled':BOOL})
 TRANSITION=obj({**TRANSITION_ITEM['properties'],'action':enum('append','replace','clear'),'items':{'type':'array','items':TRANSITION_ITEM,'maxItems':32}})
 MASK=obj({'enabled':BOOL,'type':enum('none','split','cinematic','rectangle','ellipse','circle','diamond','heart','star'),'x':number(0,100),'y':number(0,100),'width':number(1,100),'height':number(1,100),'invert':BOOL})
@@ -255,7 +255,7 @@ def gentler(fields):
     if 'zoom' in fields:fields['zoom']=1+(fields['zoom']-1)*.5
     return fields
 
-TASK_SCHEMA=obj({'action':enum('transcribe','align-lyrics','index-screen','color-preview'),'media_id':{'type':'string'},'clip_id':{'type':'string'}},('action','media_id'))
+TASK_SCHEMA=obj({'action':enum('transcribe','align-lyrics','index-screen','color-preview'),'media_id':{'type':'string'},'clip_id':{'type':'string'},'captions':{'type':'boolean','description':'Add editable phrase captions when transcription finishes'}},('action','media_id'))
 TASKS_SCHEMA={'type':'array','items':TASK_SCHEMA,'maxItems':4}
 
 

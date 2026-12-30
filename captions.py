@@ -104,13 +104,18 @@ def create(project,clip_ids,mode='transcript',text='',display='phrase',append=Fa
             if not str(caption_text).strip() and not draft:raise ValueError('Write the caption text first')
             groups=[{'text':str(caption_text).strip(),'low':c['in'],'high':c['out'],'ids':[]}]
         else:
+            import lesson_layout
+            layer_style=layer_style or lesson_layout.caption_style(project)
             words=m.get('transcript',{}).get('words',[])
             for i,w in enumerate(words):w.setdefault('id',word_id(w,i))
             eligible=[(i,w) for i,w in enumerate(words) if w['start']<c['out'] and w['end']>c['in']]
             if not eligible:raise ValueError('Generate or align source word timestamps first, then create editable captions')
             chunk=[]
+            ends=lambda word:word['word'].rstrip('"”’\')').endswith(('.','!','?'))
             for i,w in eligible:
-                if chunk and (display=='word' or len(chunk)>=6 or w['start']-chunk[0][1]['start']>2.5 or w['start']-chunk[-1][1]['end']>.55):
+                # The last word of a sentence joins its phrase instead of standing alone.
+                closing=display!='word' and chunk and len(chunk)<8 and ends(w) and not ends(chunk[-1][1]) and w['start']-chunk[-1][1]['end']<=.55
+                if chunk and not closing and (display=='word' or (ends(chunk[-1][1]) and len(chunk)>1) or len(chunk)>=6 or w['start']-chunk[0][1]['start']>2.5 or w['start']-chunk[-1][1]['end']>.55):
                     groups.append({'text':' '.join(x['word'] for _,x in chunk),'low':chunk[0][1]['start'],'high':chunk[-1][1]['end'],'ids':[word_id(x,j) for j,x in chunk]});chunk=[]
                 chunk.append((i,w))
             if chunk:groups.append({'text':' '.join(x['word'] for _,x in chunk),'low':chunk[0][1]['start'],'high':chunk[-1][1]['end'],'ids':[word_id(x,j) for j,x in chunk]})
@@ -125,6 +130,25 @@ def create(project,clip_ids,mode='transcript',text='',display='phrase',append=Fa
     project.setdefault('captionTracks',[]).append({'id':'captions-'+uid(),'name':'Captions' if mode!='editorial' else 'On-screen text','cues':cues,'muted':False})
     project['captionTracks']=[track for track in project['captionTracks'] if track['cues']]
     return validate(project)
+
+def caption_after_transcription(project,media_id,job_id):
+    """Turn new word timings into phrases, as the reviewed Magia edit promised."""
+    clips=[(t,c) for t,c in lookup(project).values() if c['mediaId']==media_id and not t.get('muted') and not c.get('muted')]
+    spoken=[c['id'] for t,c in clips if t['kind']=='audio'] or [c['id'] for t,c in clips]
+    bound={(cue.get('binding') or {}).get('clip_id') for t in project.get('captionTracks',[]) for cue in t['cues']}
+    if not spoken or bound&set(spoken):return
+    before=copy.deepcopy(project.get('captionTracks'));present='captionTracks' in project
+    plain=[c for t,c in clips if 'subtitles' not in c]
+    create(project,spoken)
+    for clip in plain:clip.pop('subtitles',None)
+    # Reset must remove these captions together with the edit that asked for them.
+    for record in project.get('magiaChatEdits',[]):
+        if record.get('status')!='active' or job_id not in {job.get('id') for job in record.get('jobs',[])}:continue
+        change=next((c for c in record['changes'] if c.get('project_field')=='captionTracks'),None)
+        if change is None:
+            change={'project_field':'captionTracks','before':{'present':present,'value':before}};record['changes'].append(change)
+        change['after']=copy.deepcopy(project['captionTracks'])
+
 
 def selected(project,scope):
     scope=scope or {}
