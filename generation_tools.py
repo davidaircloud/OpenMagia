@@ -2,12 +2,14 @@
 import copy,time,uuid
 import editor_service
 
-PARAMS={'width','height','frames','steps','layers','reuse','seed','quality','audio_mode','image_model','lyrics','instrumental','duration_seconds'}
+SPEECH={'speech_model','voice','voice_description','voice_media_id','reference_text','delivery','voice_permission','guidance'}
+PARAMS=SPEECH|{'width','height','frames','steps','layers','reuse','seed','quality','audio_mode','image_model','lyrics','instrumental','duration_seconds'}
 def propose(app,project,body):
     import production_service as production
     if body.get('revision')!=editor_service.revision(project):raise ValueError('The project changed. Inspect it before generating.')
     kind=body.get('kind');prompt=str(body.get('prompt') or '').strip()
-    if kind not in ('image','video','music'):raise ValueError('Choose image, video or music generation')
+    if kind not in ('image','video','music','speech'):raise ValueError('Choose image, video, music or speech generation')
+    if not prompt and kind=='speech':return {'reply':'Ask for the exact words to speak and the voice: a Media recording the user may use, or a description of a new voice.','needs_details':['prompt']}
     if not prompt:return {'reply':'Describe the subject or music direction before generation. Include length, format and visual style when relevant.','needs_details':['prompt']}
     if len(prompt)>6000:raise ValueError('Use a prompt of at most 6,000 characters')
     params=body.get('params') or {}
@@ -15,6 +17,8 @@ def propose(app,project,body):
     if kind!='image' and 'image_model' in params:raise ValueError('An image model applies only to image generation')
     if kind!='music' and set(params)&{'lyrics','instrumental','duration_seconds'}:raise ValueError('Song properties apply to music generation')
     if kind=='music' and set(params)-{'lyrics','instrumental','duration_seconds','seed'}:raise ValueError('Choose music properties for a song')
+    if kind!='speech' and set(params)&SPEECH:raise ValueError('Voice properties apply to speech generation')
+    if kind=='speech':return _speech(app,production,project,body,prompt,params)
     for key,low,high in [('width',256,4096),('height',256,4096),('frames',8,360),('steps',2,60),('layers',1,50),('reuse',1,4),('seed',0,2**32-1),('duration_seconds',1,600)]:
         if key in params and (isinstance(params[key],bool) or not isinstance(params[key],(int,float)) or (key!='duration_seconds' and not isinstance(params[key],int)) or not low<=params[key]<=high):raise ValueError('Invalid generation '+key)
     if 'lyrics' in params and (not isinstance(params['lyrics'],str) or len(params['lyrics'])>12000):raise ValueError('Use lyrics of at most 12,000 characters')
@@ -39,8 +43,28 @@ def propose(app,project,body):
     if kind=='image' and model not in getattr(app,'IMAGE_MODULES',{}):
         desired=image_canvas['width']/image_canvas['height'];width,height=min(((512,512),(896,512),(512,896),(1024,768),(768,1024)),key=lambda size:abs(size[0]/size[1]-desired));params={**params,'width':width,'height':height}
     params=app.clamp_generation_params({**(app.default_params(project['canvas']) if kind!='music' else {}),**params,**({'image_model':model} if kind=='image' else {})},kind)
-    shot={'id':uuid.uuid4().hex[:12],'name':str(body.get('name') or prompt[:60]),'prompt':prompt,'seconds':params.get('duration_seconds',30) if kind=='music' else params.get('frames',120)/24,'reference_media_ids':refs}
+    return _store(app,production,project,body,kind,prompt,params,params.get('duration_seconds',30) if kind=='music' else params.get('frames',120)/24,refs,image_canvas,model)
+
+
+def _store(app,production,project,body,kind,prompt,params,seconds,refs=(),image_canvas=None,model=None,notes=()):
+    refs=list(refs)
+    shot={'id':uuid.uuid4().hex[:12],'name':str(body.get('name') or prompt[:60]),'prompt':prompt,'seconds':seconds,'reference_media_ids':refs}
     request={'id':uuid.uuid4().hex[:16],'action':'media','kind':kind,'board_id':None,'shot_ids':[shot['id']],'shots':[shot],'params':params,'image_canvas':image_canvas,'image_model':model,'status':'approved','created':time.time(),'scene_ids':[],'include_music':False}
     candidate=copy.deepcopy(project);candidate.setdefault('productionRequests',[]).append(request)
-    summary=[{'clip':shot['name'],'changes':['Generate '+kind+' into Media; current timeline stays in place','Effective properties: '+str(params),'Review and place the result after generation']}]
+    summary=[{'clip':shot['name'],'changes':['Generate '+kind+' into Media; current timeline stays in place','Effective properties: '+str(params),*notes,'Review and place the result after generation']}]
     return production.store(app,project,candidate,'Generate '+kind,summary,{'request_id':request['id']})
+
+
+def _speech(app,production,project,body,prompt,params):
+    """Same validation as the Speech composer; the script is spoken exactly as written."""
+    import speech_models
+    if set(params)-SPEECH-{'steps','seed'}:raise ValueError('Choose voice properties for speech')
+    if body.get('reference_media_ids'):raise ValueError('Set voice_media_id to the recording to clone')
+    if params.get('speech_model',speech_models.DEFAULT) not in speech_models.MODELS:raise ValueError('Choose voxcpm2 or qwen3-tts')
+    if params.get('voice','recording') not in ('recording','description'):raise ValueError('Voice must be recording or description')
+    params=app.clamp_generation_params(params,'speech')
+    name=speech_models.MODELS[params['speech_model']]['name']
+    if not speech_models.state(params['speech_model'])['ready']:raise ValueError('Install '+name+' in Settings, Models first')
+    speech_models.validate(prompt,params,project['media'])
+    notes=[name+' follows the tone of the recording, so the delivery direction is not used'] if 'delivery' in speech_models.unused_settings(params) else []
+    return _store(app,production,project,body,'speech',prompt,params,max(3,len(prompt)/14),notes=notes)

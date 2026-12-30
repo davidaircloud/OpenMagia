@@ -9,6 +9,7 @@ taken away: a request names what to make or what to change.
 import re
 
 CAPABILITIES = {
+    "speech": r"speech(?:es)?|voice[- ]?overs?|voice (?:cloning|clones?)|narrations?|text[- ]to[- ]speech|voices?",
     "motion": r"huashu(?:[- ]motion)?|motion[- ](?:films?|graphics?|videos?|clips?|cards?|titles?)|kinetic (?:type|typography)|whiteboard",
     "music": r"music|songs?|soundtracks?|(?:background|music) tracks?|scores?|jingles?|tunes?",
     "audio": r"audio|sound(?:s| ?track)?",
@@ -91,6 +92,9 @@ def capability_reply(app, topic):
         return ("Yes. I can draft a soundtrack for your clips from what they show, then open it in Generate → Music "
                 "for you to edit and generate. Ask, for example, “Create music for the clips”. I can also adjust the "
                 "sound you already have: volume, fades and clearer dialogue.")
+    if topic == "speech":
+        return ("Yes. Generate → Speech speaks a script you write, in a voice cloned from a recording you have "
+                "permission to use or in a new voice you describe. It needs VoxCPM2 or Qwen3-TTS from Settings → Models.")
     if topic == "effects":
         return ("Separate sound effects aren't something I can generate. New video takes can include matching sound, "
                 "and I can draft background music for your clips.")

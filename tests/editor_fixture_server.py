@@ -26,6 +26,17 @@ if os.environ.get('OPENMAGIA_TEST_GENERATION')=='1':
     project['media'][0]['generation']={'prompt':'A quiet winter forest with drifting snow','params':{'seed':42},'type':'video'}
     project['media'].append({'id':'song','name':'Winter song','kind':'audio','source':'generated','status':'ready','src':'media/source.mp4','duration':4,'hasAudio':True,'w':0,'h':0,'generation':{'type':'music','prompt':'Warm piano with a lead vocal','params':{'lyrics':'[Verse]\nHello, world!','seed':8}},'transcript':{'words':[{'word':'Hello','start':1,'end':1.4},{'word':'world','start':1.5,'end':2}]}})
     project['tracks'].append({'id':'A1','name':'Music','kind':'audio','clips':[{'id':'song-clip','mediaId':'song','start':0,'in':0,'out':4}]})
+if os.environ.get('OPENMAGIA_TEST_SPEECH')=='1':
+    # Real queue and job code with a pretend speech add-on; never touches the user's models.
+    import speech_models
+    from tests import speech_stand_in
+    root=Path(fixture_directory.name).resolve();speech_models.ADDONS=root/'addons'
+    server.MODEL_SOURCE_FILE=root/'sources.json';server.MODEL_REGISTRY_FILE=root/'registry.json';server._saved_model_sources={}
+    for model in os.environ.get('OPENMAGIA_TEST_SPEECH_MODELS','voxcpm2,qwen3-tts').split(','):
+        if model:speech_stand_in.install(speech_models.ADDONS,model,delay=1)
+    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','sine=duration=6',str(folder/'media/voice.wav')],check=True)
+    project['media'].append({'id':'voice','name':'My voice memo','kind':'audio','source':'imported','status':'ready','src':'media/voice.wav','duration':6,'hasAudio':True,'w':0,'h':0,'transcript':{'words':[{'word':'Hello','start':1,'end':1.4},{'word':'there','start':1.5,'end':2}]}})
+    project.setdefault('order',[]);project['tracks'].append({'id':'S1','name':'Audio','kind':'audio','clips':[]})
 (folder/'project.json').write_text(json.dumps(project))
 server.ACTIVE_FILE.write_text(json.dumps({'slug':'test'}))
 # Deterministic adapter for production UI tests; never invokes an AI model.
