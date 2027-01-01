@@ -10,7 +10,7 @@ import server
 class SkillContractTests(unittest.TestCase):
     def test_catalog_is_filesystem_backed_and_complete(self):
         catalog = server.skill_catalog()
-        self.assertEqual(21, len(catalog))
+        self.assertEqual(22, len(catalog))
         self.assertEqual(len(catalog), len({item["id"] for item in catalog}))
         music = {item["id"] for item in catalog if item.get("type") == "music"}
         self.assertEqual({"song-director", "score-underscore", "album-identity"}, music)
@@ -20,6 +20,13 @@ class SkillContractTests(unittest.TestCase):
             self.assertTrue(item["contract"]["invariants"])
             self.assertTrue(item["contract"]["required"])
             self.assertTrue(item["contract"]["forbidden"])
+
+    def test_journey_reels_keeps_huashu_copy_out_of_h3(self):
+        direction = server.compile_skill_contract("journey-reels")["visual_direction"]
+        self.assertIn("text-free", direction)
+        self.assertIn("visible consequence", direction)
+        self.assertIn("pseudo-letters", direction)
+        self.assertNotIn("Huashu", direction)
 
     def test_compiler_exposes_machine_contract_not_markdown_manual(self):
         direction = server.compiled_skill_direction("kinetic-type-conductor")

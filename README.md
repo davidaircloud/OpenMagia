@@ -108,6 +108,7 @@ Trim, split, freeze, layer, detach audio, and arrange clips on a multi-track tim
 
 - **Generate video and stills** with MiniMax H3, first/last-frame conditioning, and ordered image, video, and audio references.
 - **Refine safely** with guided controls for action, setting, camera, pacing, timing, text, sound, and music. OpenMagia owns the final H3 structure so vague prompts do not become malformed requests.
+- **[Customer Journey Reels](skills/openmagia/journey-reels/SKILL.md)** pairs a text-free MiniMax H3 documentary with a separate Huashu choice-and-reveal edit. Use the prompt skill for H3 and the linked motion guide for Huashu.
 - **Use production skills** for anime, product work, fashion, motion graphics, reels, explainers, first-person films, and more.
 - **Manage assets once** across projects, including generated media, imported footage, character references, frozen frames, and audio.
 - **Edit non-destructively** with clip-level transforms, color, masks, effects, transitions, overlays, and audio controls.
