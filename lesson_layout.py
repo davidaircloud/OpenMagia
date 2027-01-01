@@ -665,15 +665,22 @@ def caption_style(project, start=None, end=None):
 
 
 def _place_captions(project):
-    """Move spoken captions to where the current layout leaves room."""
+    """Move spoken captions to where the current layout leaves room.
+
+    Each caption remembers the place it was given. While the layout still gives it that
+    place, a position chosen by hand stays.
+    """
     times = {}
     for cue in captions.timeline(project, True):
         times.setdefault(cue["id"], (cue["start"], cue["end"]))
     for track in project.get("captionTracks", []):
         for cue in track["cues"]:
             if cue.get("origin") == "transcript" and cue["id"] in times:
+                place = caption_style(project, *times[cue["id"]])
+                if cue.get("placed") == place:
+                    continue
                 kept = {key: value for key, value in (cue.get("style") or {}).items() if key not in ("x", "y", "width", "size")}
-                cue["style"] = {**kept, **caption_style(project, *times[cue["id"]])}
+                cue["style"], cue["placed"] = {**kept, **place}, dict(place)
 
 
 def moment(message, project):

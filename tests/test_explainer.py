@@ -133,6 +133,18 @@ class Explainer(test_production_service.Production):
         self.assertEqual((cue["text"], cue["style"]["fill"], cue["style"]["x"], cue["style"]["size"]), ("My own words", "#ffdd55", 50., 4.))
         self.assertLess(cue["style"]["y"], card["mask"]["y"] - card["mask"]["height"] / 2)
 
+    def test_a_caption_moved_by_hand_stays_until_the_layout_changes(self):
+        self.planned()
+        self.finish_all()
+        self.apply(self.step("edit")["proposal"])
+        cue = lambda: next(c for t in self.p["captionTracks"] for c in t["cues"] if c.get("origin") == "transcript")
+        cue()["style"]["y"] = 40.
+        self.apply(self.step("edit", compose_again=True)["proposal"])
+        self.assertEqual(cue()["style"]["y"], 40.)
+        self.p["canvas"] = {"width": 720, "height": 1280}
+        self.apply(self.step("edit", compose_again=True)["proposal"])
+        self.assertNotEqual(cue()["style"]["y"], 40.)
+
     def test_changed_words_ask_for_a_new_voice_and_changed_pictures_for_that_picture_only(self):
         self.planned()
         self.finish_all()

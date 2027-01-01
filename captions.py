@@ -155,7 +155,7 @@ def create(project,clip_ids,mode='transcript',text='',display='phrase',append=Fa
             low=max(c['in'],group['low']);high=min(c['out'],group['high'])
             if high<=low:continue
             if placed:layer_style=lesson_layout.caption_style(project,c['start']+speed_map.timeline_time(c,low),c['start']+speed_map.timeline_time(c,high))
-            cues.append({'id':uid(),'text':group['text'],'start':c['start']+speed_map.timeline_time(c,low),'end':c['start']+speed_map.timeline_time(c,high),'origin':mode,'draft':bool(draft),'style':dict(layer_style),'binding':{'clip_id':identifier,'media_id':c['mediaId'],'source_start':low,'source_end':high,'word_ids':group['ids']}})
+            cues.append({'id':uid(),'text':group['text'],'start':c['start']+speed_map.timeline_time(c,low),'end':c['start']+speed_map.timeline_time(c,high),'origin':mode,'draft':bool(draft),'style':dict(layer_style),'binding':{'clip_id':identifier,'media_id':c['mediaId'],'source_start':low,'source_end':high,'word_ids':group['ids']},**({'placed':dict(layer_style)} if placed else {})})
         c['subtitles']=False
     # Replace only caption groups for these source instances; keep unrelated tracks.
     if not append:
