@@ -100,7 +100,7 @@ class Production(unittest.TestCase):
         self.assertEqual(len(videos),2)
         for scene,shot in zip(videos,shots):
             self.assertIn(shot['prompt'],scene['prompt'])
-            self.assertIn('Animate appropriate background activity',scene['prompt'])
+            self.assertIn('Add nothing that is not described',scene['prompt']);self.assertNotRegex(scene['prompt'],'people, traffic|buildings')
             self.assertEqual(scene['prompt'],scene['refined_prompt'])
 
     def test_unapprove_does_not_validate_changed_preview_format(self):

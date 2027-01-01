@@ -454,7 +454,8 @@ def dispatch(app,slug,spec):
                     shot['reference_media_ids']=list(dict.fromkeys(shot['reference_media_ids']+extra_refs))
                     prompt=prompt.replace(original_scene_prompt,shot['prompt'],1)
                 if kind=='video' and not take and request['action']!='media':
-                    prompt+=' Continuous moving footage: carry out this scene’s action over time. Animate appropriate background activity (people, traffic, foliage, weather) independently of the subject, with natural depth and parallax when the camera moves. Preserve rigid buildings and the requested visual style.'
+                    # The video model draws whatever is named here, so no example objects.
+                    prompt+=' Continuous moving footage: carry out this scene’s action over time. Everything described moves naturally, with natural depth and parallax when the camera moves. Add nothing that is not described, and keep the requested visual style.'
                 scene=new_scene(app,p,sid,prompt,kind,{'request_id':request['id'],'board_id':request.get('board_id'),'shot_id':shot['id'],'role':'character' if request['action']=='characters' else kind},shot,request.get('image_model'),source)
                 if kind=='video' and request.get('render_output'):
                     settings={**request['render_output']}
