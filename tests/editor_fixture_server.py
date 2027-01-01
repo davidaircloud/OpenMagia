@@ -2,6 +2,7 @@
 import sys,json
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import tests  # keeps the real settings out of reach
 import server
 import os
 if os.environ.get("OPENMAGIA_TEST_GUIDED")=="1":server.formatter_available=lambda:False
