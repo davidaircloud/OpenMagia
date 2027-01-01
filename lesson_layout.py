@@ -528,7 +528,10 @@ def compose(app, project, body):
         source = media[voice["mediaId"]] if separate else presenter
         existing = any((cue.get("binding") or {}).get("clip_id") in (*spoken, presenter_source)
                        for track in candidate.get("captionTracks", []) for cue in track["cues"])
-        if existing:
+        if existing and sections:
+            _place_captions(candidate)
+            notes.append("Your captions keep their words and look; I moved them to fit this layout.")
+        elif existing:
             notes.append("Your captions stay as they are.")
         elif (source.get("transcript") or {}).get("words"):
             captions.create(candidate, spoken)
@@ -644,9 +647,12 @@ def caption_style(project, start=None, end=None):
         middle = (start + end) / 2
         window = (middle - .01, middle + .01)
     clip = _presenter_at(project, *window, True)[1]
+    canvas = project.get("canvas") or {}
+    # Text is sized by height, so a tall picture needs smaller words to keep two even lines.
+    tall = {"size": 4., "width": 90.} if moving and canvas.get("height", 0) > canvas.get("width", 0) else {}
     if clip is None:
-        return {"background_opacity": .6} if moving else {}
-    style, mask = {"background_opacity": .6}, clip["mask"]
+        return {"background_opacity": .6, **tall} if moving else {}
+    style, mask = {"background_opacity": .6, **tall}, clip["mask"]
     if mask.get("type") == "rounded":
         return {**style, **free_area(mask)}
     if mask.get("y", 50) > 50:
@@ -656,6 +662,18 @@ def caption_style(project, start=None, end=None):
         else:
             style["y"] = round(mask["y"] - mask["height"] / 2 - 8, 2)
     return style
+
+
+def _place_captions(project):
+    """Move spoken captions to where the current layout leaves room."""
+    times = {}
+    for cue in captions.timeline(project, True):
+        times.setdefault(cue["id"], (cue["start"], cue["end"]))
+    for track in project.get("captionTracks", []):
+        for cue in track["cues"]:
+            if cue.get("origin") == "transcript" and cue["id"] in times:
+                kept = {key: value for key, value in (cue.get("style") or {}).items() if key not in ("x", "y", "width", "size")}
+                cue["style"] = {**kept, **caption_style(project, *times[cue["id"]])}
 
 
 def moment(message, project):

@@ -119,6 +119,20 @@ class Explainer(test_production_service.Production):
             self.assertLess(cue["style"]["x"] + cue["style"]["width"] / 2, clips[0]["mask"]["x"] - clips[0]["mask"]["width"] / 2)
         self.assertEqual(spoken[-1]["style"]["x"], 50.)
 
+    def test_a_new_format_moves_the_captions_and_keeps_their_words(self):
+        self.planned()
+        self.finish_all()
+        self.apply(self.step("edit")["proposal"])
+        first = next(c for c in self.p["captionTracks"][-1]["cues"] + self.p["captionTracks"][0]["cues"] if c.get("origin") == "transcript")
+        first["text"] = "My own words"
+        first["style"]["fill"] = "#ffdd55"
+        self.p["canvas"] = {"width": 720, "height": 1280}
+        self.apply(self.step("edit", compose_again=True)["proposal"])
+        card = next(c for t in self.p["tracks"] for c in t["clips"] if (c.get("mask") or {}).get("type") == "rounded")
+        cue = next(c for c in captions.timeline(self.p) if c["id"] == first["id"])
+        self.assertEqual((cue["text"], cue["style"]["fill"], cue["style"]["x"], cue["style"]["size"]), ("My own words", "#ffdd55", 50., 4.))
+        self.assertLess(cue["style"]["y"], card["mask"]["y"] - card["mask"]["height"] / 2)
+
     def test_changed_words_ask_for_a_new_voice_and_changed_pictures_for_that_picture_only(self):
         self.planned()
         self.finish_all()
