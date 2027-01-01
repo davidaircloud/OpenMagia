@@ -2039,6 +2039,11 @@ def new_motion_scene(project, prompt, motion, name=None, scene_id=None):
     template = next((t for t in huashu_motion.templates() if t["id"] == motion.get("template")), None)
     if template is None:
         raise ValueError("Install Huashu Motion in Settings → Models → Skills, then choose one of its templates.")
+    canvas = project.get("canvas") or {}
+    tall = canvas.get("height", 0) > canvas.get("width", 0)
+    if tall and template["id"] != huashu_motion.PORTRAIT_TEMPLATE:
+        raise ValueError("This template has no portrait layout. Choose the whiteboard template for a tall video.")
+    size = canvas if tall else template
     ids = {field["id"] for field in template["fields"]}
     fields = {key: str(value)[:200] for key, value in dict(motion.get("fields") or {}).items() if key in ids}
     prompt = str(prompt or "").strip()[:6000]
@@ -2055,7 +2060,7 @@ def new_motion_scene(project, prompt, motion, name=None, scene_id=None):
             "motion": {"template": template["id"], "fields": fields,
                        "off": [key for key in dict.fromkeys(motion.get("off") or []) if key in ids],
                        "duration": seconds if template.get("duration") is not None else None},
-            "params": {"width": template["width"], "height": template["height"], "frames": int(round(seconds * FPS))},
+            "params": {"width": size["width"], "height": size["height"], "frames": int(round(seconds * FPS))},
             "character_ids": [], "character_reference_ids": None, "reference_media_ids": [],
             "chain": False, "source_media_id": None, "status": "idle", "error": None,
             "media": None, "mediaId": None, "clipId": None, "first_frame": None, "last_frame": None}
@@ -2150,7 +2155,8 @@ def run_motion_job(scene_id, slug):
             global motion_proc
             motion_proc = proc
         film = huashu_motion.make_film(work, template_id, values,
-                                       lambda phase, step: report(phase, step + 1), remember)
+                                       lambda phase, step: report(phase, step + 1), remember,
+                                       canvas={side: int(scene["params"][side]) for side in ("width", "height")})
         report("adding to the project", 4)
         out = pdir / "media" / f"gen-{scene_id}.mp4"
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -3041,7 +3047,7 @@ def detect_magia_style_intent(idea, use_model=True):
     """Extract explicit visual style and choose only a clearly matching workflow skill."""
     text = str(idea or "").strip()
     skills = [item for item in skill_catalog_report().get("skills", [])
-              if item.get("id") != "h3-prompt"]
+              if item.get("id") != "h3-prompt" and item.get("type") != "workflow"]
     allowed_ids = {str(item.get("id")) for item in skills}
     # This deterministic pass guarantees that a small model failure cannot
     # discard an explicit direction such as "Anime style."
@@ -3254,6 +3260,7 @@ def make_magia_storyboard(payload, project, use_model=True):
             "Be visually inventive with supporting actions, reactions, staging, camera, atmosphere, and sound, but never contradict or replace the user's core idea. Do not divide the user's sentence or merely distribute its words between scenes. "
             "First infer the idea's immutable causal milestones and keep them in order. A character who finds, discovers, meets, or reunites with another must be visibly separated before that encounter; do not show them already together in the opening. Preserve stated emotional chronology exactly: for example, 'sad, then happy to see her' means the subject remains sad before seeing her and becomes happy because the reunion occurs. Never move the outcome into an earlier scene. "
             "Each scene must advance a distinct action rather than restaging the prior scene. Preserve requested walking or other motion instead of replacing it with a motionless pose. Describe natural background activity appropriate to the setting. Every scene must stand alone as a complete production-ready shot description, use complete sentences, describe only action that fits its allotted time, and end in a concrete state inherited by the next scene. "
+            "For explanatory or product-design films, build one concrete illustrative customer case through discovery, purchase, use, friction, help and outcome as relevant to the supplied narration; do not make every scene a new design explaining the same concept. Lock recurring product geometry, wardrobe and location identities. In each scene make the incoming state, the new causal action, and the outgoing state explicit. Treat any invented case as an illustrative reenactment, never customer-research evidence. Documentary requests require observational footage, not animated presentation templates. "
             "Scene 2 onward must begin from the exact prior final frame and preserve identity, wardrobe, props, positions, screen direction, lighting, weather, text, and audio continuity. "
             "Do not mention these instructions, JSON, scene planning, or unavailable references inside a scene.\n"
             f"CAST: {', '.join(character_names) or 'none supplied'}\nREFERENCES: {', '.join(reference_names) or 'none supplied'}\n"
@@ -3423,7 +3430,7 @@ def clamp_generation_params(params, generation_type="video"):
     # boundary instead of letting a queued job fail after process startup.
     out["steps"] = max(2, min(60, int(out.get("steps", 20))))
     allowed_sizes = {(512, 512), (512, 896), (896, 512),
-                     (768, 768), (768, 1344), (1344, 768),
+                     (576, 1024), (1024, 576), (768, 768), (768, 1344), (1344, 768),
                      (1024, 768), (768, 1024)}
     size = (int(out.get("width", 768)), int(out.get("height", 768)))
     if size not in allowed_sizes:
@@ -6030,6 +6037,8 @@ def run_job(scene_id, project):
         source = next((m for m in project.get("media", []) if m.get("id") == scene.get("source_media_id")), None)
         if not source or source.get("status") != "ready":
             raise RuntimeError("The selected continuation video did not finish successfully. Choose a ready video or remove the continuation frame before retrying.")
+    if scene.get("source_media_id") and not source_frame:
+        raise RuntimeError("The frame this shot continues from could not be read. Choose another source, or remove the continuation frame before retrying.")
     # Frame anchors and Ref2VA references are mutually exclusive in h3.c.
     generation_refs = [] if chain_frame else chars
     if hybrid_continuity:

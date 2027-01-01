@@ -153,7 +153,7 @@ def edit(app,project,body):
         # Style and engine are how the approved scenes are rendered, not what they
         # say, so approvals stay (they cover prompt, length and caption).
         style=body.get('video_style');engine=body.get('engine')
-        if style is None and engine is None:raise ValueError('Choose a final video style or a video engine')
+        if style is None and engine is None:raise ValueError('Choose a final video style or a video engine: configure requires top-level video_style (original, realistic, sketch) or engine (h3, huashu-motion). fields.prompt belongs to action revise, not configure. Inspect current settings first; do not retry an unchanged value.')
         if style is not None:
             if style not in ('original','realistic','sketch'):raise ValueError('Choose original, realistic or sketch video style')
             board['video_style']=style
@@ -167,7 +167,7 @@ def edit(app,project,body):
             board['engine']=engine
             if engine==production.MOTION:
                 import motion_tools
-                for s in board['scenes']:s.setdefault('motion',{'template':motion_tools.pick_template(s.get('prompt'))})
+                for s in board['scenes']:s.setdefault('motion',{'template':motion_tools.pick_template(s.get('prompt'),project.get('canvas'))})
             summary.append({'clip':'Video engine','changes':[production.engine_label(engine)+' makes the scene videos','Scene approvals stay']})
     else:raise ValueError('Unknown character action')
     return production.store(app,project,candidate,'Storyboard characters' if action!='configure' else 'Storyboard video settings',summary)

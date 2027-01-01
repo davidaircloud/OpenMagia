@@ -10,7 +10,7 @@ import server
 class SkillContractTests(unittest.TestCase):
     def test_catalog_is_filesystem_backed_and_complete(self):
         catalog = server.skill_catalog()
-        self.assertEqual(20, len(catalog))
+        self.assertEqual(21, len(catalog))
         self.assertEqual(len(catalog), len({item["id"] for item in catalog}))
         music = {item["id"] for item in catalog if item.get("type") == "music"}
         self.assertEqual({"song-director", "score-underscore", "album-identity"}, music)

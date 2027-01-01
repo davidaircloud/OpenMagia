@@ -15,8 +15,9 @@ KEYS=('productionBoard','productionRequests')
 _LAUNCHING=set()
 _LAUNCH_LOCK=threading.Lock()
 
+CONTINUITY=('continue_previous','source_media_id','source_frame')
 def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-def content(shot):return {k:shot.get(k) for k in ('prompt','seconds','caption','preview_style','character_ids','character_reference_ids','reference_media_ids','caption_style','video_style')}
+def content(shot):return {k:shot.get(k) for k in ('prompt','seconds','caption','preview_style','character_ids','character_reference_ids','reference_media_ids','caption_style','video_style')}|{k:shot[k] for k in CONTINUITY if shot.get(k)}
 def storyboard_canvas(project,message=''):
     match=re.search(r'\b(16\s*:\s*9|9\s*:\s*16|1\s*:\s*1|4\s*:\s*3)\b',message)
     ratio=match[1].replace(' ','') if match else None
@@ -130,13 +131,14 @@ def view(app,project):
         item['status']=status;item['jobs']=[{'id':j['id'],'shot_id':j.get('production',{}).get('shot_id'),'name':j.get('name'),'status':j.get('status'),'error':j.get('error'),'media_id':j.get('mediaId'),'kind':j.get('generation_type'),'url':app.media_url(media[j['mediaId']]) if j.get('mediaId') in media else None} for j in jobs]
         requests.append(item)
     if board:board['engine']=board_engine(board)
-    return {'board':board,'requests':requests,'capabilities':capabilities(app),'revision':editor_service.revision(project),
+    import explainer
+    return {'board':board,'lesson':explainer.status(project),'requests':requests,'capabilities':capabilities(app),'revision':editor_service.revision(project),
             'video_style_help':'video_style is the final look: original = each scene keeps the look its own description asks for; realistic = photorealistic; sketch = animated pencil sketch. A video_style passed to produce applies to that run only; configure saves it on the board. Huashu Motion boards always use the template look.'}
 
 def store(app,project,candidate,label,summary,spec=None):
     import magia_chat
     validate(candidate)
-    proposal=magia_chat.store_candidate(project,candidate,summary,label,scope='timeline',production_action=spec,workspace='storyboard' if candidate.get('productionBoard')!=project.get('productionBoard') or (spec and any(r.get('id')==spec.get('request_id') and r.get('action') in ('previews','characters','produce') for r in candidate.get('productionRequests',[]))) or label=='Use generated storyboard sequence' else 'timeline')
+    proposal=magia_chat.store_candidate(project,candidate,summary,label,scope='timeline',production_action=spec,workspace='storyboard' if candidate.get('productionBoard')!=project.get('productionBoard') or (spec and any(r.get('id')==spec.get('request_id') and r.get('action') in ('previews','characters','produce') for r in candidate.get('productionRequests',[]))) or label=='Use generated storyboard sequence' else 'timeline',allow_noop=label=='Storyboard video settings' and spec is None)
     return {'proposal':proposal}
 
 def draft(app,project,message,body):
@@ -187,7 +189,7 @@ def draft(app,project,message,body):
     final_style='sketch' if re.search(r'(?:sketch|hand.drawn|drawn|animated sketch).*(?:video|film)|(?:video|film).*?(?:sketch|hand.drawn)',message,re.I) else 'realistic' if re.search(r'photoreal|live.action|realistic video',message,re.I) else 'original'
     if engine==MOTION:
         final_style='original'
-        for shot in shots:shot['motion']={'template':motion_tools.pick_template(shot['prompt']+' '+message)}
+        for shot in shots:shot['motion']={'template':motion_tools.pick_template(shot['prompt']+' '+message,project.get('canvas'))}
     for shot in shots:shot['video_style']=final_style
     candidate=copy.deepcopy(project);candidate['productionBoard']={'id':uuid.uuid4().hex[:12],'idea':message,'engine':engine,'canvas':storyboard_canvas(project,message),'aspect_source':'chat' if re.search(r'\b(?:16\s*:\s*9|9\s*:\s*16|1\s*:\s*1|4\s*:\s*3|vertical|portrait|landscape|square)\b',message,re.I) else 'project','preview_style':style,'video_style':final_style,'cast':[],'scenes':shots,'existing_music_clip_id':existing_music['id'] if existing_music else None,'music_brief':('Instrumental film underscore. '+message)[:1800] if not existing_music and re.search(r'music|soundtrack|score',message,re.I) else ''}
     if re.search(r'\b(?:16\s*:\s*9|9\s*:\s*16|1\s*:\s*1|4\s*:\s*3|vertical|portrait|landscape|square)\b',message,re.I):candidate['canvas']=copy.deepcopy(candidate['productionBoard']['canvas'])
@@ -225,13 +227,20 @@ def prepare(app,project,body):
         scenes.append({'id':uuid.uuid4().hex[:12],'name':f'Scene {number}','prompt':prompt or 'Describe the action and setting.','continue_previous':continuation,'character_ids':copy.deepcopy(previous.get('character_ids',[])) if continuation else [],'character_reference_ids':copy.deepcopy(previous.get('character_reference_ids',{})) if continuation else {},'reference_media_ids':copy.deepcopy(previous.get('reference_media_ids',[])) if continuation else [],'seconds':5.,'caption':'','preview_style':board.get('preview_style','sketch'),'video_style':board.get('video_style') or 'original','approved_hash':None})
         if motion_board:
             import motion_tools
-            scenes[-1]['motion']={'template':motion_tools.pick_template(scenes[-1]['prompt'])}
+            scenes[-1]['motion']={'template':motion_tools.pick_template(scenes[-1]['prompt'],project.get('canvas'))}
         return store(app,project,candidate,'Add storyboard scene',[{'clip':f'Scene {number}','changes':['Add a scene for review']}])
     ids=body.get('shot_ids') or [s['id'] for s in board['scenes']];shots=[s for s in board['scenes'] if s['id'] in ids]
     if set(ids)-{s['id'] for s in board['scenes']}:raise ValueError('A storyboard scene no longer exists')
     if action=='revise':
         patch=body.get('fields') or {}
-        if set(patch)-{'prompt','caption','seconds','preview_style','caption_style','reference_media_ids','motion_template'}:raise ValueError('Unknown storyboard setting')
+        if set(patch)-{'prompt','caption','seconds','preview_style','caption_style','reference_media_ids','motion_template','say','layout','material_media_id',*CONTINUITY}:raise ValueError('Unknown storyboard setting')
+        if set(patch)&{'say','layout','material_media_id'}:
+            import explainer,lesson_layout
+            if not board.get('lesson'):raise ValueError('Presenter words and layouts belong to an explainer plan')
+            if 'say' in patch:patch={**patch,'say':explainer._text(patch['say'],600,'What the presenter says',True)}
+            if 'layout' in patch and patch['layout'] not in explainer.LAYOUTS:raise ValueError('Choose a scene layout: '+', '.join(explainer.LAYOUTS))
+            if patch.get('material_media_id') and not any(m['id']==patch['material_media_id'] and lesson_layout.ready(m) for m in project['media']):raise ValueError('Choose a ready video or image from Media')
+        check_continuity(project,candidate['productionBoard']['scenes'],ids,patch)
         if 'motion_template' in patch:
             template=patch.pop('motion_template')
             if not motion_ready(app) or template not in {t['id'] for t in app.huashu_motion.templates()}:raise ValueError('Choose a Huashu Motion template from list_motion_templates')
@@ -265,6 +274,12 @@ def prepare(app,project,body):
     caps=capabilities(app)
     if action in ('previews','characters') and motion_board:raise ValueError('Huashu Motion scenes need no image previews or cast references. Approve the scene text, then produce.')
     if action in ('previews','characters') and not caps['image_model']:raise ValueError('Install an image model in Settings to generate storyboard previews. Text planning remains available.')
+    if action=='produce' and body.get('approve_text'):
+        # One review covers the scene text and its production.
+        board=candidate['productionBoard'];shots=[s for s in board['scenes'] if s['id'] in ids]
+        for shot in shots:
+            shot['seconds']=float((body.get('seconds') or {}).get(shot['id'],shot['seconds']))
+            shot.update(approved_hash=shot_hash(shot),approval_text_only=True,approved_preview_media_id=None)
     if action=='produce':
         if 'shot_ids' in body and not body['shot_ids']:raise ValueError('Select at least one approved scene')
         final_look='original' if motion_board else body.get('video_style') or board.get('video_style')
@@ -289,11 +304,11 @@ def prepare(app,project,body):
         output=body['output']
         if not isinstance(output,dict):raise ValueError('Video output settings must be an object')
         aspect=output.get('aspect')
-        dims={'1:1':(512,512),'16:9':(896,512),'9:16':(512,896),'4:3':(1024,768)}
+        dims={'1:1':(512,512),'16:9':(896,512),'9:16':(576,1024),'4:3':(1024,768)}
         if aspect not in dims:raise ValueError('Choose a supported video aspect ratio')
         width,height=dims[aspect]
         if output.get('resolution')=='native':
-            width,height={'1:1':(768,768),'16:9':(1344,768),'9:16':(768,1344),'4:3':(1024,768)}[aspect]
+            width,height={'1:1':(768,768),'16:9':(1344,768),'9:16':(576,1024),'4:3':(1024,768)}[aspect]
         quality=output.get('quality','high')
         if quality not in ('balanced','high','reference'):raise ValueError('Choose a supported video quality')
         render_output={'width':width,'height':height,'steps':int(output.get('steps',30)),'seed':int(output.get('seed',42)),'quality':quality,'audio_mode':output.get('audio_mode','effects'),'audio_notes':str(output.get('audio_notes') or '')[:1500],'layers':45 if quality=='balanced' else 50,'reuse':2 if quality=='balanced' else 1}
@@ -334,12 +349,12 @@ def new_scene(app,project,sid,prompt,kind,production,shot=None,image_model=None,
     if kind=='image':
         width,height=preview_size(target);params.update(width=width,height=height,image_model=image_model)
     elif kind=='video':
-        desired=target['width']/target['height'];width,height=min(((512,512),(896,512),(512,896),(1024,768),(768,1024)),key=lambda size:abs(size[0]/size[1]-desired));params.update(width=width,height=height)
+        desired=target['width']/target['height'];width,height=min(((576,1024),(1024,576),(512,512),(896,512),(512,896),(1024,768),(768,1024)),key=lambda size:abs(size[0]/size[1]-desired));params.update(width=width,height=height)
     if kind=='image' and production.get('role')=='character':params.update(width=512,height=768)
     if kind=='music':params={'lyrics':'[Instrumental]','instrumental':True,'seed':42,'duration_seconds':min(600,sum(s['seconds'] for s in (project.get('productionBoard') or {}).get('scenes',[])) or 30)}
     image_canvas={'width':params['width'],'height':params['height']} if kind=='image' else None
     if kind=='image' and image_model not in getattr(app,'IMAGE_MODULES',{}):
-        desired=params['width']/params['height'];width,height=min(((512,512),(896,512),(512,896),(1024,768),(768,1024)),key=lambda size:abs(size[0]/size[1]-desired));params.update(width=width,height=height)
+        desired=params['width']/params['height'];width,height=min(((576,1024),(1024,576),(512,512),(896,512),(512,896),(1024,768),(768,1024)),key=lambda size:abs(size[0]/size[1]-desired));params.update(width=width,height=height)
     params=app.clamp_generation_params(params,kind)
     style_profile=copy.deepcopy(project.get('style_profile') or {})
     if production.get('board_id') and kind in ('image','video'):
@@ -347,6 +362,44 @@ def new_scene(app,project,sid,prompt,kind,production,shot=None,image_model=None,
         look=shot.get('preview_style','original') if kind=='image' else shot.get('video_style','original')
         if look in ('sketch','realistic'):style_profile.update(name='Storyboard '+('preview' if kind=='image' else 'final video'),prompt='Monochrome pencil and ink, hand-drawn sketch treatment.' if sketch else 'Photorealistic live-action rendering, natural light and realistic materials; no sketch or cartoon treatment.')
     return {'id':sid,'name':('Preview · ' if kind=='image' else '')+shot.get('name','Soundtrack'),'prompt':prompt,'original_prompt':prompt,'refined_prompt':prompt,'generation_type':kind,'params':params,'image_canvas':image_canvas,'image_model':image_model or app.active_image_model(),'character_ids':shot.get('character_ids',[]) if kind!='music' else [],'character_reference_ids':shot.get('character_reference_ids',{}) if kind!='music' else {},'reference_media_ids':shot.get('reference_media_ids',[]) if kind!='music' else [],'source_media_id':source,'source_frame':'first','continuity_mode':('reference' if hasattr(app,'using_fastvideo') and app.using_fastvideo() else 'frame') if source else 'none','prompt_skill_id':None,'style_profile':style_profile,'use_project_style':bool(project.get('style_enabled',True)),'status':'queued','error':None,'mediaId':None,'clipId':None,'production':production,'production_candidate':True,'guide_answers':{},'chain':False,'optimize_references':True}
+
+def check_continuity(project,scenes,ids,patch):
+    """Refuse a continuation that could not be made, before anything is stored."""
+    if 'continue_previous' in patch and not isinstance(patch['continue_previous'],bool):raise ValueError('continue_previous must be true or false')
+    if 'source_frame' in patch and patch['source_frame'] not in ('first','last'):raise ValueError('Choose first or last source frame')
+    if patch.get('source_media_id') is not None:
+        source=next((m for m in project['media'] if m['id']==patch['source_media_id']),None)
+        if not source or source.get('kind') not in ('image','video') or source.get('status','ready')!='ready':raise ValueError('Choose a ready image or video as the continuity source')
+    for shot in scenes:
+        merged={**shot,**patch}
+        if shot['id'] not in ids or not merged.get('continue_previous'):continue
+        if merged.get('source_media_id'):raise ValueError('Choose either continue_previous or an explicit source_media_id')
+        if shot is scenes[0]:raise ValueError('The first storyboard scene has no previous scene')
+
+def wire_storyboard_continuity(app,project,request):
+    """Start each continued shot from the exact frame it was asked to follow."""
+    if request.get('action')!='produce':return
+    board=(project.get('productionBoard') or {}).get('scenes',[])
+    scenes={s['id']:s for s in project.get('scenes',[])}
+    produced={s['production'].get('shot_id'):s for s in scenes.values() if (s.get('production') or {}).get('request_id')==request['id']}
+    for shot in request['shots']:
+        scene=produced.get(shot['id'])
+        if not scene:continue
+        source=shot.get('source_media_id');dependency=None;frame=shot.get('source_frame') or 'last'
+        if shot.get('continue_previous'):
+            index=next((i for i,s in enumerate(board) if s['id']==shot['id']),0)
+            if index==0:raise ValueError('The first storyboard scene has no previous scene')
+            previous=board[index-1]
+            predecessor=produced.get(previous['id']) or scenes.get(previous.get('video_scene_id'))
+            if not predecessor:raise ValueError('Generate the previous storyboard scene before continuing it')
+            pending=next((m for m in project['media'] if m.get('scene_id')==predecessor['id']),None)
+            source=predecessor.get('mediaId') or (pending or {}).get('id');dependency=predecessor['id'];frame='last'
+            if not source:raise ValueError('Previous storyboard scene has no generation media')
+        if not source:continue
+        if not any(m.get('id')==source for m in project.get('media',[])):raise ValueError('Continuity source is missing')
+        scene.update(source_media_id=source,source_frame=frame,chain=False,depends_on_scene_id=dependency,continuity_mode='reference' if hasattr(app,'using_fastvideo') and app.using_fastvideo() else 'frame')
+        scene['prompt']+=' Continuity: begin from the selected source frame; preserve the established subject identity, product geometry, wardrobe, lighting and screen direction. Advance the new action instead of repeating the previous action.'
+        scene['refined_prompt']=scene['prompt']
 
 def dispatch(app,slug,spec):
     """Runs after confirmation; persist all scene/job identities before dispatch."""
@@ -422,7 +475,7 @@ def dispatch(app,slug,spec):
                 if not any(s['id']==sid for s in p['scenes']):p['scenes'].append(new_scene(app,p,sid,request.get('music_brief') or 'Instrumental cinematic underscore','music',{'request_id':request['id'],'board_id':board['id'],'role':'music'}));p['order'].append(sid)
                 request['scene_ids'].append(sid)
             # Use the existing pending-media implementation without starting a second queue.
-            app.repair_generation_placeholders(p);app.save_project(p)
+            app.repair_generation_placeholders(p);wire_storyboard_continuity(app,p,request);app.save_project(p)
             for sid in request['scene_ids']:
                 if sid!=app.active_job and sid not in app.queue:app.queue.append(sid)
         app.pump_queue(p)

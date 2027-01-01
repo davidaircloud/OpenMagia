@@ -8,6 +8,11 @@ from pathlib import Path
 import speed_map
 
 EDIT_FIELDS = {'start','in','out','zoom','position','motion','keyframes','transformLayers','color','blur','mask','audioFade','audioProcessing','volume','transition','muted','detached','speed','subtitles','audioClipId','captionSourceId'}
+PROJECT_FIELDS = {'subtitle_burn_in','captionTracks','captionStyle','productionBoard','productionRequests','canvas'}
+
+
+def check_canvas(canvas):
+    if not isinstance(canvas,dict) or set(canvas)!={'width','height'} or any(type(canvas[k]) is not int or not 64<=canvas[k]<=7680 for k in ('width','height')):raise ValueError('Canvas requires integer width and height between 64 and 7680 pixels')
 
 
 def revision(project):
@@ -52,7 +57,8 @@ def propose(project, request):
             item['name']=fields['name'].strip();continue
         if kind=='project':
             fields=op.get('fields',{})
-            if set(fields)-{'subtitle_burn_in','captionTracks','captionStyle','productionBoard','productionRequests'}:raise ValueError('Unsupported project setting')
+            if set(fields)-PROJECT_FIELDS:raise ValueError('Unsupported project setting')
+            if 'canvas' in fields:check_canvas(fields['canvas'])
             if 'subtitle_burn_in' in fields and not isinstance(fields['subtitle_burn_in'],bool):raise ValueError('Subtitle burn-in must be true or false')
             candidate.update(copy.deepcopy(fields));__import__('captions').validate(candidate);__import__('production_service').validate(candidate);continue
         track=next((t for t in candidate['tracks'] if any(c['id']==op.get('clip_id') for c in t['clips'])),None)

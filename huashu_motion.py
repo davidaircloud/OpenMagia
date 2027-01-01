@@ -472,6 +472,8 @@ def uninstall():
 # own screenshots or a talking-head video (later phases), and storytime uses
 # the "bean Huashu" character, which is not MIT and stays hidden.
 
+# The only template that lays itself out again for a tall video.
+PORTRAIT_TEMPLATE = "whiteboard"
 QUICK_TEMPLATES = {
     "kinetic-type": "Kinetic type",
     "whiteboard": "Whiteboard",
@@ -675,7 +677,30 @@ def end_card_without_credit(work, values):
                         encoding="utf-8")
 
 
-def make_film(work, template_id, values, report=None, on_process=None, signature=False):
+def set_film_canvas(work, canvas):
+    """Set the film's own size; the whiteboard template lays itself out again for portrait."""
+    if not isinstance(canvas, dict) or set(canvas) != {"width", "height"} or any(
+            type(canvas[key]) is not int or not 64 <= canvas[key] <= 7680 for key in ("width", "height")):
+        raise ValueError("Canvas requires integer width/height 64..7680")
+
+    def resize(tag, names):
+        for name, value in zip(names, (canvas["width"], canvas["height"])):
+            tag, count = re.subn(r"(?<![-\w])" + name + r"=['\"]\d+['\"]", f'{name}="{value}"', tag)
+            if name.startswith("data-") and count != 1:
+                raise ValueError("Missing composition " + name)
+        return tag
+
+    path = Path(work) / "index.html"
+    html = path.read_text(encoding="utf-8")
+    roots = list(re.finditer(r"<[^>]+data-composition-id=['\"]film['\"][^>]*>", html))
+    if len(roots) != 1:
+        raise ValueError("Cannot locate one native film composition")
+    html = html[:roots[0].start()] + resize(roots[0].group(0), ("data-width", "data-height")) + html[roots[0].end():]
+    html = re.sub(r"<canvas\b[^>]*>", lambda match: resize(match.group(0), ("width", "height")), html)
+    path.write_text(html, encoding="utf-8")
+
+
+def make_film(work, template_id, values, report=None, on_process=None, signature=False, canvas=None):
     """om new + om set + om render. Returns the rendered mp4."""
     if template_id not in QUICK_TEMPLATES:
         raise ValueError("Choose one of the Huashu Motion templates.")
@@ -696,6 +721,10 @@ def make_film(work, template_id, values, report=None, on_process=None, signature
     if pairs:
         report("writing the words", 1)
         _run(["set", *pairs, str(work)], work.parent)
+    if canvas and canvas["height"] > canvas["width"]:
+        if template_id != PORTRAIT_TEMPLATE:
+            raise ValueError("This template has no portrait layout. Choose the whiteboard template for a tall video.")
+        set_film_canvas(work, canvas)
     report("drawing in Chrome", 2)
     output = _run(["render", str(work), "--silent"], work.parent, timeout=1200, on_process=on_process)
     films = sorted((work / "out").glob("*.mp4"), key=lambda p: p.stat().st_mtime)

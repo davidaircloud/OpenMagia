@@ -511,6 +511,7 @@ function applyCanvasMask(ctx,mask,W,H){
   ctx.save();ctx.globalCompositeOperation=m.invert?'destination-out':'destination-in';ctx.fillStyle='#fff';ctx.beginPath();
   if(m.type==='split')ctx.rect(0,0,clamp(cx,1,W),H);
   else if(m.type==='cinematic')ctx.rect(0,cy-h/2,W,h);
+  else if(m.type==='rounded')ctx.roundRect(x,y,w,h,Math.max(1,Math.min(w,h)*.12));
   else if(m.type==='ellipse'||m.type==='circle'){const rw=m.type==='circle'?Math.min(w,h)/2:w/2,rh=m.type==='circle'?Math.min(w,h)/2:h/2;ctx.ellipse(cx,cy,Math.max(1,rw),Math.max(1,rh),0,0,Math.PI*2);}
   else if(m.type==='diamond'){ctx.moveTo(cx,cy-h/2);ctx.lineTo(cx+w/2,cy);ctx.lineTo(cx,cy+h/2);ctx.lineTo(cx-w/2,cy);ctx.closePath();}
   else if(m.type==='heart'){ctx.moveTo(cx,cy+h*.42);ctx.bezierCurveTo(cx-w*.58,cy+h*.08,cx-w*.5,cy-h*.38,cx-w*.22,cy-h*.38);ctx.bezierCurveTo(cx,cy-h*.38,cx,cy-h*.16,cx,cy-h*.08);ctx.bezierCurveTo(cx,cy-h*.16,cx,cy-h*.38,cx+w*.22,cy-h*.38);ctx.bezierCurveTo(cx+w*.5,cy-h*.38,cx+w*.58,cy+h*.08,cx,cy+h*.42);ctx.closePath();}
@@ -2437,7 +2438,7 @@ function blurEffectField(c){
 function maskEffectField(c){
   const value=maskSettings(c),f=div('field effectControl maskControl'),head=div('effectControlHead');head.innerHTML='<label>Mask</label>';
   const toggle=document.createElement('button');toggle.className='transitionToggle'+(value.enabled!==false&&value.type!=='none'?' on':'');toggle.setAttribute('role','switch');toggle.innerHTML='<span></span>';head.appendChild(toggle);f.appendChild(head);
-  const type=document.createElement('select');type.className='txt maskType';for(const [id,label] of [['none','None'],['split','Split'],['cinematic','Cinematic Bars'],['rectangle','Rectangle'],['ellipse','Ellipse'],['circle','Circle'],['diamond','Diamond'],['heart','Heart'],['star','Star']]){const option=document.createElement('option');option.value=id;option.textContent=label;type.appendChild(option);}type.value=value.type;f.appendChild(type);
+  const type=document.createElement('select');type.className='txt maskType';for(const [id,label] of [['none','None'],['split','Split'],['cinematic','Cinematic Bars'],['rectangle','Rectangle'],['rounded','Rounded Rectangle'],['ellipse','Ellipse'],['circle','Circle'],['diamond','Diamond'],['heart','Heart'],['star','Star']]){const option=document.createElement('option');option.value=id;option.textContent=label;type.appendChild(option);}type.value=value.type;f.appendChild(type);
   const save=()=>{c.mask={...value};focusClipPreview(c);drawNow();putClip(c,{mask:{...value}},false);};
   const update=(key,number,commit)=>{value[key]=number;c.mask={...value};focusClipPreview(c);drawNow();if(commit)putClip(c,{mask:{...value}},false);};
   const controls=div('maskControls');for(const [label,key,min,max] of [['Position X','x',0,100],['Position Y','y',0,100],['Width','width',1,100],['Height','height',1,100]])controls.appendChild(precisionRangeField(label,value[key],min,max,1,v=>update(key,v,false),v=>update(key,v,true),'%'));f.appendChild(controls);
@@ -2728,7 +2729,7 @@ function renderComposerPicker() {
       b.addEventListener('click', () => { closeComposerPicker(); openSkillDetail({...t,scope:'style',description:t.tagline,icon:'✦'}, 'style-picker'); }); wrap.appendChild(b);
     }
   } else {
-    for (const skill of [...customSkills(),...SKILL_CATALOG].filter(s => (musicSkillMode?s.type==='music':s.type!=='music') && (s.name + ' ' + s.id + ' ' + s.description).toLowerCase().includes(q))) {
+    for (const skill of [...customSkills(),...SKILL_CATALOG].filter(s => (musicSkillMode?s.type==='music':!['music','workflow'].includes(s.type)) && (s.name + ' ' + s.id + ' ' + s.description).toLowerCase().includes(q))) {
       const selected=musicSkillMode?musicSkillId===skill.id:activePromptSkill&&activePromptSkill.id===skill.id;
       const b = document.createElement('button'); b.className = 'pickerRow skillPickerRow' + (selected ? ' on' : '');
       const preview=musicSkillMode?'<span class="musicSkillThumb" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 17.5a3 3 0 1 1-2-2.83V7l10-2v9.5a3 3 0 1 1-2-2.83V8L9 9.2z"/></svg></span>':skillPreviewMarkup(skill,'picker');
@@ -2888,7 +2889,7 @@ function storyboardReferenceItems(card){
   for(const mid of card.reference_media_ids||[]){const media=mediaById(mid);if(media)items.push({media,label:media.name,type:'reference'});}
   return items;
 }
-function storyboardPromptSkills(){return [...customSkills(),...SKILL_CATALOG.filter(skill=>skill.type!=='music')];}
+function storyboardPromptSkills(){return [...customSkills(),...SKILL_CATALOG.filter(skill=>!['music','workflow'].includes(skill.type))];}
 function storyboardPromptSkill(card){return storyboardPromptSkills().find(skill=>skill.id===card.prompt_skill_id)||null;}
 async function storyboardSkillWithSpecification(card){
   const skill=storyboardPromptSkill(card);if(!skill)return null;
@@ -5414,12 +5415,13 @@ async function openSkillDetail(s, origin='skills-menu') {
   let specification='';
   if(s.projectStyle)specification=s.prompt||'';
   else if(s.custom) specification=s.specification||('# '+s.name+'\n\n'+s.description);
-  else try{const contractName=s.type==='music'?'music-production-contract.md':'h3-production-contract.md',contractTitle=s.type==='music'?'Linked music production contract':'Linked H3 production contract';const [response,contract]=await Promise.all([fetch('/skills/openmagia/'+encodeURIComponent(s.id)+'/SKILL.md',{cache:'no-store'}),fetch('/skills/openmagia/references/'+contractName,{cache:'no-store'})]);if(!response.ok||!contract.ok)throw new Error('Skill specification unavailable');specification=(await response.text())+'\n\n---\n\n## '+contractTitle+'\n\n'+(await contract.text());}catch(error){specification='This skill specification could not be loaded. OpenMagia will not substitute a different workflow.\n\n'+error.message;}
+  else try{if(s.type==='workflow'){const response=await fetch('/skills/openmagia/'+encodeURIComponent(s.id)+'/SKILL.md',{cache:'no-store'});if(!response.ok)throw new Error('Skill specification unavailable');specification=await response.text();}else {const contractName=s.type==='music'?'music-production-contract.md':'h3-production-contract.md',contractTitle=s.type==='music'?'Linked music production contract':'Linked H3 production contract';const [response,contract]=await Promise.all([fetch('/skills/openmagia/'+encodeURIComponent(s.id)+'/SKILL.md',{cache:'no-store'}),fetch('/skills/openmagia/references/'+contractName,{cache:'no-store'})]);if(!response.ok||!contract.ok)throw new Error('Skill specification unavailable');specification=(await response.text())+'\n\n---\n\n## '+contractTitle+'\n\n'+(await contract.text());}}catch(error){specification='This skill specification could not be loaded. OpenMagia will not substitute a different workflow.\n\n'+error.message;}
   if(request!==skillDetailRequest)return;
   body.innerHTML = '<div class="skillDetailScroll">'+detailPreview+(s.projectStyle?'<span class="scopeLabel">PROJECT STYLE · '+esc(owner)+'</span>':'')+'<p class="skillDetailDescription"></p>'+context+(s.user_prompt?'<div class="skillUseWhen"><span>Use this when</span><p>'+esc(s.user_prompt)+'</p></div>':'')+'<h3>'+(s.projectStyle?'Continuity specification':'Complete skill specification')+'</h3><pre class="skillSpec"></pre></div><div class="skillSheetFoot">'+(s.projectStyle?'<button class="btn ghost danger" id="deleteProjectStyle">Delete</button>':'')+'<button class="btn primary" id="useSkillBtn">'+(s.projectStyle?'Use project style':'Use Skill')+'</button></div>';
   body.querySelector('.skillDetailDescription').textContent=s.description;body.querySelector('.skillSpec').textContent=specification;bindSkillPreviewFallback(body);kickAutoplay(body);
   body.querySelector('#useSkillBtn').addEventListener('click', async() => {
     if(s.projectStyle){const profile={name:s.name,prompt:s.prompt,skill_id:s.id,source:'continuity'};await api('/api/project',{method:'POST',body:{style_profile:profile,style_enabled:true}});state.style_profile=profile;state.style_enabled=true;state.base_prompt=s.prompt;closeSkillDetail();setHubView('editor');setInspectorTab('generate');renderGenerate();toast(s.name+' applied to new generations','ok');return;}
+    if(s.type==='workflow'){closeSkillDetail();openStoryboard();openTimelineMagia('storyboard');$('#magiaChatInput').value='Make a 30-second explainer with a presenter about ';$('#magiaChatInput').focus();return;}
     if(s.type==='music'){if(musicSkillId!==s.id)musicSkillCustomization='';musicSkillId=s.id;closeSkillDetail();setHubView('editor');setInspectorTab('generate');$('#genType').value='music';applyGenerationType();renderMusicSkills();$('#musicPrompt').focus();toast(s.name+' added to the music prompt','ok');return;}
     s.specification=specification;activePromptSkill=s;closeSkillDetail();setHubView('editor');setInspectorTab('generate');renderActivePromptSkill();$('#genPrompt').focus();toast(s.name+' attached to the prompt','ok');
   });
@@ -6174,6 +6176,32 @@ async function startProductionPreview(body){
  finally{productionCommands.delete(key);}
 }
 function productionGenerateButton(label,body,request,sceneId){const button=magiaChatAction(request?'Cancel generation':label,()=>request?cancelProduction(request,sceneId):['previews','characters'].includes(body.action)?startProductionPreview(body):showProductionProposal(body),'btn '+(request?'ghost':'primary'));if(request)button.setAttribute('aria-label','Cancel generation'+(sceneId?' for this scene':''));return button;}
+const LESSON_LAYOUTS=[['together','Presenter in front of the picture'],['corner','Presenter small in a corner'],['full','Picture only'],['presenter','Presenter only']];
+function lessonSteps(lesson){
+ const stage=div('productionStage lessonSteps'),title=document.createElement('h3');title.textContent=lesson.title;stage.appendChild(title);
+ const list=document.createElement('ol');
+ for(const step of lesson.steps){const row=document.createElement('li'),name=document.createElement('span'),value=document.createElement('span');row.dataset.state=step.state;name.textContent=step.label;value.textContent={ready:'Ready',working:'Being made',error:'Failed',waiting:'To do'}[step.state];if(step.error)value.title=step.error;row.append(name,value);list.appendChild(row);}
+ stage.appendChild(list);
+ const failed=lesson.steps.find(step=>step.error);if(failed){const error=document.createElement('p');error.className='productionError';error.textContent=failed.label+': '+failed.error;stage.appendChild(error);}
+ const done=lesson.steps.every(step=>step.state==='ready');
+ stage.appendChild(magiaChatAction(done?'Show in timeline':'Next step',()=>{if(done){closeStoryboard();return;}openTimelineMagia('storyboard');return sendMagiaChat('Next step');},'btn primary'));
+ return stage;
+}
+function lessonSceneFields(card,shot,index,{prompt,timing,caption,references}){
+ const revise=fields=>productionEdit({action:'revise',shot_ids:[shot.id],fields});
+ const field=(text,control)=>{const label=document.createElement('label');label.className='lessonField';label.append(text,control);return label;};
+ const say=document.createElement('textarea');say.className='txt';say.rows=3;say.value=shot.say||'';say.addEventListener('change',()=>{if(say.value.trim())revise({say:say.value});else say.value=shot.say||'';});
+ const layout=document.createElement('select');layout.className='txt';for(const [value,text] of LESSON_LAYOUTS){const option=document.createElement('option');option.value=value;option.textContent=text;layout.appendChild(option);}layout.value=shot.layout||'together';layout.addEventListener('change',()=>revise({layout:layout.value}));
+ card.querySelector('.productionStatus')?.remove();
+ caption.remove();references.remove();timing.remove();prompt.rows=3;
+ const own=shot.material_media_id&&mediaById(shot.material_media_id);
+ const fields=[field('The presenter says',say)];
+ if(own){prompt.remove();const note=document.createElement('p');note.className='productionCastLabel';note.textContent='Shows “'+own.name+'” from Media';fields.push(note);}
+ else if(shot.layout==='presenter')prompt.remove();
+ else {prompt.remove();fields.push(field('The picture shows',prompt));}
+ if(own||shot.layout==='presenter')card.querySelector('.productionVisual').hidden=true;
+ card.append(...fields,field('Layout',layout));
+}
 function renderProductionBoard(){
  const workspace=$('#storyboardWorkspace');if(!workspace?.classList.contains('on'))return;const body=$('.storyboardBody');let root=$('#productionBoard');if(!root){root=div('productionBoard');root.id='productionBoard';body.prepend(root);}if(root.contains(document.activeElement)&&['TEXTAREA','INPUT','SELECT'].includes(document.activeElement.tagName))return;
  if(productionReview&&root.querySelector('#approvedFinalLook'))return;
@@ -6215,6 +6243,7 @@ function renderProductionBoard(){
  const remove=toolButton('×',()=>removeStoryboardCharacter(character,board));
  remove.className='storyboardSceneRemove';remove.setAttribute('aria-label','Remove '+characterDisplayName(character.name));
  heading.appendChild(remove);card.appendChild(heading);const frame=div('productionPreviewEmpty');if(character.preview_url){const image=document.createElement('img');image.src=mediaPathUrl(character.preview_url);image.alt=character.name+' reference';const thumb=productionThumbnail(image,character.name+' reference');frame.appendChild(thumb);}const request=productionRequestFor(character.id,'characters'),job=request?.jobs?.find(j=>j.id===character.preview_scene_id);if(request)productionProgress(frame,job?.status||'queued');if(!character.character_id)frame.appendChild(productionGenerateButton('Generate character reference',{action:'characters',character_id:character.id},request,job?.id));else{const approved=document.createElement('span');approved.textContent='Reference approved';frame.appendChild(approved);}card.appendChild(frame);const copy=document.createElement('textarea');copy.className='txt';copy.value=character.description;copy.setAttribute('aria-label',character.name+' description');copy.addEventListener('change',()=>productionEdit({action:'revise-character',character_id:character.id,name:character.name,description:copy.value}));card.appendChild(copy);const scenes=document.createElement('p');scenes.textContent='Scenes '+board.scenes.map((s,i)=>character.shot_ids.includes(s.id)?i+1:null).filter(Boolean).join(', ');card.appendChild(scenes);const assignments=document.createElement('details'),assignmentTitle=document.createElement('summary');assignmentTitle.textContent='Choose scenes';assignments.appendChild(assignmentTitle);for(const [i,shot] of board.scenes.entries()){const label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.value=shot.id;check.checked=character.shot_ids.includes(shot.id);label.append(check,document.createTextNode('Scene '+(i+1)));assignments.appendChild(label);}assignments.appendChild(magiaChatAction('Apply scene assignments',()=>showProductionProposal({action:'assign-character',character_id:character.id,shot_ids:[...assignments.querySelectorAll('input:checked')].map(i=>i.value),rewrite_scenes:true}),'btn ghost'));card.appendChild(assignments);if(character.preview_status==='ready'&&!character.character_id)card.appendChild(magiaChatAction('Approve character reference',()=>productionEdit({action:'approve-character',character_id:character.id}),'btn primary'));castGrid.appendChild(card);}root.appendChild(cast);
+ const lesson=productionManual?null:productionView.data?.lesson;
  const sceneStage=div('productionStage'),sceneTitle=document.createElement('h3');sceneTitle.textContent='Scenes';sceneStage.appendChild(sceneTitle);const previewRequest=[...(productionView.data?.requests||[])].reverse().find(r=>r.action==='previews'&&productionBusy(r));const actions=div('productionBoardActions');if(previewRequest)actions.appendChild(productionGenerateButton('Generate missing previews',{action:'previews'},previewRequest));sceneStage.appendChild(actions);
  const grid=div('productionSceneGrid');for(const [index,shot] of board.scenes.entries()){
   const card=div('productionScene'),head=div('productionSceneHead'),label=document.createElement('strong'),status=document.createElement('span');label.textContent=shot.name||('Scene '+(index+1));status.className='productionStatus';status.textContent=shot.approved?'Approved':shot.preview_status==='ready'?(shot.preview_current?'Ready to review':'Preview outdated'):shot.preview_status==='running'?'Generating':shot.preview_status==='queued'?'Waiting in queue':'Needs review';head.append(label,status);
@@ -6245,9 +6274,10 @@ function renderProductionBoard(){
   }
   references.append(picker,toolButton('Apply references',()=>productionEdit({action:'revise',shot_ids:[shot.id],fields:{reference_media_ids:[...selectedRefs]}})));
   card.appendChild(references);
+  if(lesson)lessonSceneFields(card,shot,index,{prompt,timing,caption,references});
   if(shot.character_ids?.length){const line=document.createElement('p');line.className='productionCastLabel';line.textContent='Cast: '+shot.character_ids.map(id=>state.characters.find(c=>c.id===id)?.name||'Character').join(', ');card.appendChild(line);}
   const approval=document.createElement('label');approval.className='productionApproval';
-  if(shot.preview_status==='ready'&&!shot.preview_current){const notice=document.createElement('p');notice.className='productionPreviewNotice';notice.textContent='This image predates your scene changes. Regenerate the image to review them visually, or approve the current scene text below.';card.appendChild(notice);}
+  if(!lesson&&shot.preview_status==='ready'&&!shot.preview_current){const notice=document.createElement('p');notice.className='productionPreviewNotice';notice.textContent='This image predates your scene changes. Regenerate the image to review them visually, or approve the current scene text below.';card.appendChild(notice);}
   const approvalText=document.createElement('span');approvalText.textContent=shot.preview_current?'Approve scene':'Approve scene text';
   const approve=document.createElement('input');approve.type='checkbox';approve.checked=!!shot.approved;
   approve.setAttribute('role','switch');approve.setAttribute('aria-label','Approve '+shot.name);
@@ -6260,18 +6290,19 @@ function renderProductionBoard(){
    }catch(error){approve.checked=!checked;toast(error.message,'err');}
    finally{approve.disabled=!!request;}
   });
-  approval.append(approvalText,approve);card.appendChild(approval);
+  approval.append(approvalText,approve);if(!lesson)card.appendChild(approval);
   if(shot.preview_error||shot.video_error){const error=document.createElement('p');error.className='productionError';error.textContent=shot.video_error||shot.preview_error;card.appendChild(error);}grid.appendChild(card);
  }
  const addTile=toolButton('+ Add scene',()=>startStoryboardScene(board));
  addTile.className='productionScene productionAddScene';
- grid.appendChild(addTile);
+ if(!lesson)grid.appendChild(addTile);
  sceneStage.appendChild(grid);
  const addCharacter=toolButton('+ Add character',()=>startStoryboardCharacter(board));
  addCharacter.className='productionScene productionAddScene';castGrid.appendChild(addCharacter);
- castGrid.classList.add('productionSceneGrid');cast.appendChild(castGrid);cast.hidden=board.engine==='huashu-motion';
+ castGrid.classList.add('productionSceneGrid');cast.appendChild(castGrid);cast.hidden=!!lesson||board.engine==='huashu-motion';
  const settings=div('productionPlanningSettings');settings.appendChild(look);
  root.insertBefore(settings,cast);root.appendChild(sceneStage);
+ if(lesson){settings.hidden=true;actions.hidden=true;root.insertBefore(lessonSteps(lesson),settings);return;}
  const produce=div('productionStage productionFinish'),title=document.createElement('h3');title.textContent='2. Make the video';const guidance=document.createElement('p'),approved=board.scenes.filter(s=>s.approved===true);guidance.textContent=approved.length+' of '+board.scenes.length+' scenes approved · Final video: '+(board.engine==='huashu-motion'?'Huashu Motion films':board.video_style?(board.video_style==='realistic'?'photorealistic':board.video_style==='sketch'?'animated sketch':'scene’s visual style'):'scene’s visual style');produce.appendChild(guidance);const include=document.createElement('button');include.type='button';include.className='btn ghost';include.setAttribute('aria-pressed',String(!!board.music_brief));include.textContent=board.existing_music_clip_id?'Keep existing music':board.music_brief?'Soundtrack included':'Add soundtrack';let includeMusic=!!board.music_brief&&!board.existing_music_clip_id;include.disabled=!!board.existing_music_clip_id;include.addEventListener('click',()=>{includeMusic=!includeMusic;include.textContent=includeMusic?'Soundtrack included':'Add soundtrack';include.setAttribute('aria-pressed',String(includeMusic));});
  const productionRequest=[...(productionView.data?.requests||[])].reverse().find(r=>r.action==='produce'&&productionBusy(r));include.disabled=include.disabled||!!productionRequest;const make=productionGenerateButton('Produce approved scenes',{action:'produce',shot_ids:approved.map(s=>s.id),include_music:includeMusic},productionRequest);// Soundtrack choice is captured by the production action below.
  if(!productionRequest&&!productionReview){

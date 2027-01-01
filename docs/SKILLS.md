@@ -64,6 +64,25 @@ skill cannot be attached to a music scene; the server refuses rather than lettin
 story formula rewrite a lyric into scene directions. See
 `references/music-production-contract.md` for the full contract.
 
+## Workflow skill: Avatar Explainer
+
+`avatar-explainer` is marked `"type": "workflow"`. It plans a whole video instead
+of shaping one prompt, so it is never attached to a scene prompt or a song. "Use
+Skill" opens Magia in Storyboard with a request to complete.
+
+- `explainer.py` checks the plan and stores it as a normal storyboard. Each scene
+  also keeps what the presenter says (`say`) and its `layout`; `productionBoard.lesson`
+  holds the title, presenter and voice.
+- The next step (voice, portrait, scene videos, talking presenter, edit) is read from
+  the project each time and prepared as an ordinary reviewed proposal. Changed words
+  need a new voice; a changed picture needs only that picture.
+- `lesson_layout.py` cuts the edit. Sections start where their first words are heard.
+- Agents use `list_skills`, `read_skill`, `propose_explainer` and
+  `propose_next_explainer_step`.
+
+`SKILL.md` is self-contained, so the folder can be shared with any agent that reads
+skills: copy `skills/openmagia/avatar-explainer/` into its skills folder.
+
 ## Other reusable guidance
 
 - **Custom prompt skills** are user-created workflows stored locally. Their

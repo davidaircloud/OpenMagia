@@ -131,7 +131,7 @@ def create(project,clip_ids,mode='transcript',text='',display='phrase',append=Fa
     if not clip_ids or set(clip_ids)-set(clips):raise ValueError('Choose existing timeline clips for captions')
     for identifier in clip_ids:
         tr,c=clips[identifier];m=media[c['mediaId']]
-        layer_style={}
+        layer_style={};placed=False
         if append and mode=='editorial':
             linked=[{**DEFAULT_STYLE,**(project.get('captionStyle') or {}),**(cue.get('style') or {})}
                     for track in project.get('captionTracks',[]) for cue in track['cues']
@@ -144,7 +144,7 @@ def create(project,clip_ids,mode='transcript',text='',display='phrase',append=Fa
             groups=[{'text':str(caption_text).strip(),'low':c['in'],'high':c['out'],'ids':[]}]
         else:
             import lesson_layout
-            layer_style=layer_style or lesson_layout.caption_style(project)
+            placed=not layer_style
             words=m.get('transcript',{}).get('words',[])
             for i,w in enumerate(words):w.setdefault('id',word_id(w,i))
             eligible=[(i,w) for i,w in enumerate(words) if c['in']<=(w['start']+w['end'])/2<c['out']]
@@ -154,6 +154,7 @@ def create(project,clip_ids,mode='transcript',text='',display='phrase',append=Fa
         for group in groups:
             low=max(c['in'],group['low']);high=min(c['out'],group['high'])
             if high<=low:continue
+            if placed:layer_style=lesson_layout.caption_style(project,c['start']+speed_map.timeline_time(c,low),c['start']+speed_map.timeline_time(c,high))
             cues.append({'id':uid(),'text':group['text'],'start':c['start']+speed_map.timeline_time(c,low),'end':c['start']+speed_map.timeline_time(c,high),'origin':mode,'draft':bool(draft),'style':dict(layer_style),'binding':{'clip_id':identifier,'media_id':c['mediaId'],'source_start':low,'source_end':high,'word_ids':group['ids']}})
         c['subtitles']=False
     # Replace only caption groups for these source instances; keep unrelated tracks.

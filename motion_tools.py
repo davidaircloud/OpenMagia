@@ -36,7 +36,9 @@ def catalog(app):
                       "character are not offered yet."]}
 
 
-def pick_template(message):
+def pick_template(message, canvas=None):
+    if canvas and canvas.get("height", 0) > canvas.get("width", 0):
+        return "whiteboard"
     text = str(message or "")
     for template_id, pattern in TEMPLATE_WORDS:
         if re.search(pattern, text, re.I):
@@ -51,7 +53,7 @@ def propose(app, project, body):
         raise ValueError("The project changed. Inspect it before making a motion film.")
     if not app.motion_engine_state()["ready"]:
         raise ValueError("Install Huashu Motion in Settings → Models → Skills first.")
-    motion = {"template": body.get("template") or pick_template(body.get("prompt")),
+    motion = {"template": body.get("template") or pick_template(body.get("prompt"), project.get("canvas")),
               "fields": body.get("words") or {}, "duration": body.get("seconds")}
     if not isinstance(motion["fields"], dict) or not all(isinstance(v, str) for v in motion["fields"].values()):
         raise ValueError("Give words as text, keyed by the template's field ids.")
@@ -126,7 +128,7 @@ def dispatch_board(app, slug, spec):
             prompt = str(override.get("prompt") or shot.get("prompt") or "")
             if shot.get("caption"):
                 prompt += " On-screen line: " + str(shot["caption"])
-            motion = {"template": (shot.get("motion") or {}).get("template") or pick_template(prompt),
+            motion = {"template": (shot.get("motion") or {}).get("template") or pick_template(prompt, project.get("canvas")),
                       "fields": (shot.get("motion") or {}).get("fields") or {},
                       "duration": override.get("seconds") or shot.get("seconds")}
             scene = app.new_motion_scene(project, prompt, motion, shot.get("name"), sid)
@@ -175,7 +177,7 @@ def chat(app, project, message, body):
         return {"reply": "Huashu Motion isn't installed yet. Install it in Settings → Models → Skills, "
                          "then ask again.", "mode": "guided", "suggestions": []}
     seconds = re.search(r"(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|s\b)", message, re.I)
-    result = propose(app, project, {"prompt": message, "template": pick_template(message),
+    result = propose(app, project, {"prompt": message, "template": pick_template(message, project.get("canvas")),
                                     "seconds": float(seconds[1]) if seconds else None})
     return {"reply": "Review this motion film before applying. Nothing is made until you apply it.",
             "mode": "guided", "suggestions": [], **result}

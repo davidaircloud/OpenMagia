@@ -275,6 +275,13 @@ title that says “How AI makes video” and captions." The presenter opens larg
 moves to a corner while the material plays, then returns. This layout doesn't need a
 language model, and agents can use it through `propose_lesson_layout`.
 
+For a whole video from an idea, ask Magia: "Make a 30-second vertical explainer with a
+presenter about why ships float." Magia writes the script and a storyboard where the
+presenter talks in front of moving pictures of the subject, then prepares each step for
+your approval: voice, presenter, pictures, talking presenter and the finished edit with
+captions. The same workflow is a shareable skill, [Avatar Explainer](skills/openmagia/avatar-explainer/SKILL.md),
+and agents use it through `propose_explainer`.
+
 Each 3 seconds of speech is one part and can take several minutes at Standard 480p. Use
 only your own likeness, an original character, or someone who gave you permission. The
 download is about 52 GB. Code and weights use the MIT license.

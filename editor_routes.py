@@ -14,7 +14,7 @@ from color_luts import parse_cube
 # Proposals these tools prepare can be prepared again against a newer revision:
 # Magia uses that to apply a sibling suggestion after another one changed the
 # project, and refresh_magia_suggestion exposes it to agents.
-REPLAYABLE=('production-propose','motion-propose','caption-propose','inspector-propose','generation-propose','song-edit-propose','place-media-propose','close-gaps','lesson-propose')
+REPLAYABLE=('production-propose','motion-propose','caption-propose','inspector-propose','generation-propose','song-edit-propose','place-media-propose','close-gaps','lesson-propose','explainer-propose','explainer-next')
 
 
 def handle(handler, app, action, body):
@@ -42,6 +42,15 @@ def _handle(handler, app, action, body):
             project=app.load_project()
             if body.get('project')!=project['slug']:raise ValueError('The active project changed')
             return timeline_arrange.place_media(app,project,body)
+    if action=='skills':
+        import explainer
+        return explainer.skills(app,body)
+    if action in ('explainer-propose','explainer-next'):
+        import explainer
+        with app.lock:
+            project=app.load_project()
+            if body.get('project')!=project['slug']:raise ValueError('The active project changed')
+            return (explainer.propose if action=='explainer-propose' else explainer.next_step)(app,project,body)
     if action=='lesson-propose':
         import lesson_layout
         with app.lock:
@@ -83,7 +92,7 @@ def _handle(handler, app, action, body):
             return inspector_tools.inspect(project,body.get('clip_id'))
     if action in ('connection-settings','connection-save','connection-test','mcp-test','mcp-setup','guide'):
         import magia_connection, agent_connections
-        if action=='guide':return {'instructions':agent_connections.AGENT_GUIDE,'operations':['update','add','delete','move','project','media_update'],'fields':sorted(editor_service.EDIT_FIELDS),'time_units':'seconds; source time for in/out and words, timeline time for start/fades','workflow':['inspect_project','propose_edit','user confirmation','apply_edit']}
+        if action=='guide':return {'instructions':agent_connections.AGENT_GUIDE,'operations':['update','add','delete','move','project','media_update'],'fields':sorted(editor_service.EDIT_FIELDS),'project_fields':sorted(editor_service.PROJECT_FIELDS),'canvas_contract':{'width':'integer 64..7680 pixels','height':'integer 64..7680 pixels','portrait_example':{'op':'project','fields':{'canvas':{'width':720,'height':1280}}}},'time_units':'seconds; source time for in/out and words, timeline time for start/fades','workflow':['inspect_project','propose_edit','user confirmation','apply_edit']}
         if action=='mcp-test':return agent_connections.self_test(app)
         if action=='mcp-setup':return agent_connections.setup(app)
         if action=='connection-save':return magia_connection.save(body)
@@ -151,7 +160,7 @@ def _handle(handler, app, action, body):
             app.save_project(project)
             return {'ok':True}
         if action=='inspect':
-            return {'project':project['slug'],'revision':editor_service.revision(project),'tracks':project.get('tracks',[]),'media':project.get('media',[]),'speech_installed':editor_jobs.speech_ready(app.ROOT)}
+            return {'project':project['slug'],'canvas':copy.deepcopy(project.get('canvas') or {}),'revision':editor_service.revision(project),'tracks':project.get('tracks',[]),'media':project.get('media',[]),'speech_installed':editor_jobs.speech_ready(app.ROOT)}
         if action=='search':return {'results':editor_service.search(project,body.get('query',''))}
         if action=='subtitles':
             format=body.get('format','srt')

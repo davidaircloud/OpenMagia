@@ -364,7 +364,13 @@ def _mask_condition(clip, canvas):
     elif kind == "star":
         nx, ny = f"((X-{cx:.6f})/{rx:.6f})", f"((Y-{cy:.6f})/{ry:.6f})"
         condition = f"lte(hypot({nx},{ny}),0.62+0.38*cos(5*atan2({ny},{nx})))"
-    elif kind in ("ellipse", "circle"):
+    elif kind in ("circle", "rounded"):
+        # One pixel of softness keeps a moving presenter's edge from looking jagged.
+        # A rounded rectangle is a circle stretched between its corners.
+        radius = rx if kind == "circle" else max(1.0, .12 * min(mw, mh))
+        condition = (f"clip({radius:.6f}+0.5-hypot(max(abs(X-{cx:.6f})-{rx-radius:.6f},0),"
+                     f"max(abs(Y-{cy:.6f})-{ry-radius:.6f},0)),0,1)")
+    elif kind == "ellipse":
         condition = f"lte(((X-{cx:.6f})/{rx:.6f})^2+((Y-{cy:.6f})/{ry:.6f})^2,1)"
     else:
         condition = (f"gte(X,{cx-rx:.6f})*lte(X,{cx+rx:.6f})*"
@@ -379,10 +385,19 @@ def _base_mask_vf(clip, canvas):
     return [f"geq=r='r(X,Y)*({condition})':g='g(X,Y)*({condition})':b='b(X,Y)*({condition})'"]
 
 
-def _cover_vf(zoom, canvas):
-    """Match canvas drawCover for a centered, static clip transform."""
+def _offset_vf(dx, dy, W, H, color="black"):
+    """Move a picture of any size on the canvas, keeping what lies beyond the edges."""
+    return [f"pad=w='max(iw,{W+2*abs(dx):.6f})':h='max(ih,{H+2*abs(dy):.6f})':x=(ow-iw)/2:y=(oh-ih)/2:color={color}",
+            f"crop={W}:{H}:(iw-{W})/2-({dx:.6f}):(ih-{H})/2-({dy:.6f})"]
+
+
+def _cover_vf(zoom, canvas, position=None):
+    """Match canvas drawCover for a static clip transform."""
     W, H = canvas["width"], canvas["height"]
     zoom = max(0.1, float(zoom or 1.0))
+    dx, dy = (canvas[side] * float((position or {}).get(axis) or 0) / 100 for side, axis in (("width", "x"), ("height", "y")))
+    if abs(dx) > .0001 or abs(dy) > .0001:
+        return [_scale_cover(zoom, W, H), *_offset_vf(dx, dy, W, H)]
     filters = [f"scale={W}:{H}:force_original_aspect_ratio=increase", f"crop={W}:{H}"]
     if abs(zoom - 1.0) < 0.0001:
         return filters
@@ -394,6 +409,10 @@ def _cover_vf(zoom, canvas):
     else:
         filters.append(f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black")
     return filters
+
+
+def _scale_cover(zoom, W, H):
+    return f"scale=w='ceil(iw*max({W}/iw,{H}/ih)*{zoom:.9f}/2)*2':h='ceil(ih*max({W}/iw,{H}/ih)*{zoom:.9f}/2)*2'"
 
 
 def transition_handle(clip, media, seconds):
@@ -447,13 +466,13 @@ def render_video_pre(clip, media, canvas, outdir, mode="cover", frames=None):
 
     if mode == "contain":
         # PiP: width scales with zoom, height keeps aspect (even dimension)
-        scale = f"scale=w='ceil(iw*max({W}/iw,{H}/ih)*{zoom:.9f}/2)*2':h='ceil(ih*max({W}/iw,{H}/ih)*{zoom:.9f}/2)*2'"
+        scale = _scale_cover(zoom, W, H)
         tail = ["setsar=1", "format=yuv420p", *exact]
     else:
         # First make the plain cover frame, then apply the user's zoom to that
         # frame. Scaling and cropping at the same enlarged size cancels zoom;
         # this order matches the browser canvas compositor instead.
-        scale = ",".join(_cover_vf(zoom, canvas))
+        scale = ",".join(_cover_vf(zoom, canvas, clip.get("position")))
         tail = ["setsar=1", "format=yuv420p", *exact]
 
     if _is_image(src):
@@ -466,7 +485,7 @@ def render_video_pre(clip, media, canvas, outdir, mode="cover", frames=None):
                    "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
                    "-pix_fmt", "yuv420p", str(out)]
         else:
-            vf = [scale] + _color_vf(clip) + _blur_vf(clip) + (_position_vf(clip, canvas) if mode == "cover" else []) + (_base_mask_vf(clip, canvas) if mode == "cover" else []) + tail
+            vf = [scale] + _color_vf(clip) + _blur_vf(clip) + (_base_mask_vf(clip, canvas) if mode == "cover" else []) + tail
             cmd = ["ffmpeg", "-y", "-v", "error", "-loop", "1", "-i", str(src),
                    "-t", f"{dur:.3f}", "-vf", ",".join(vf),
                    "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
@@ -475,7 +494,7 @@ def render_video_pre(clip, media, canvas, outdir, mode="cover", frames=None):
         keyframe_vf = _transform_keyframe_vf(clip, canvas) if mode == "cover" else None
         vf = [f"trim=start={clip['in']:.3f}:end={clip['out']:.3f}", "setpts=PTS-STARTPTS", speed_map.video_filter(clip), f"fps={FPS}"] + (
               keyframe_vf if keyframe_vf else [scale]) + _color_vf(clip) + _blur_vf(clip) + (
-              _position_vf(clip, canvas) if mode == "cover" else []) + (
+              _position_vf(clip, canvas) if mode == "cover" and keyframe_vf else []) + (
               _base_mask_vf(clip, canvas) if mode == "cover" else []) + tail
         cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(src),
                "-vf", ",".join(vf),
@@ -876,9 +895,7 @@ def export_project(project, root):
             dx, dy = W * float(pos.get("x", 0) or 0) / 100, H * float(pos.get("y", 0) or 0) / 100
             # Compose into a transparent full-canvas layer before applying masks
             # and edge geometry, exactly as the browser does.
-            overlay_filters = ["format=rgba",
-                f"pad=w='max(iw,{W+2*abs(dx):.6f})':h='max(ih,{H+2*abs(dy):.6f})':x=(ow-iw)/2:y=(oh-ih)/2:color=black@0",
-                f"crop={W}:{H}:(iw-{W})/2-({dx:.6f}):(ih-{H})/2-({dy:.6f})"]
+            overlay_filters = ["format=rgba", *_offset_vf(dx, dy, W, H, "black@0")]
             mask_condition = _mask_condition(c, canvas)
             if mask_condition:
                 overlay_filters.append(

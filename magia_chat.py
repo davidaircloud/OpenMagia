@@ -276,8 +276,9 @@ def delta(before,after):
 
 
 
-def store_candidate(project,candidate,summary,label,direction='',scope='selected',clip_ids=None,options=None,adjustments=None,tasks=None,production_action=None,workspace='timeline'):
-    if not delta(project,candidate) and not tasks:raise ValueError('These settings are already in place')
+def store_candidate(project,candidate,summary,label,direction='',scope='selected',clip_ids=None,options=None,adjustments=None,tasks=None,production_action=None,workspace='timeline',allow_noop=False):
+    noop=not delta(project,candidate) and not tasks
+    if noop and not allow_noop:raise ValueError('These settings are already in place')
     token=uuid.uuid4().hex;rev=editor_service.revision(project)
     clip_ids=clip_ids or []
     target=summary[0]['clip'] if len(clip_ids)==1 and summary else 'Whole edit' if scope=='timeline' else f'{len(clip_ids)} clips'
@@ -286,6 +287,9 @@ def store_candidate(project,candidate,summary,label,direction='',scope='selected
         if time.time()-DRAFTS[key]['created']>3600:DRAFTS.pop(key,None)
     if len(DRAFTS)>=100:DRAFTS.pop(next(iter(DRAFTS)))
     DRAFTS[token]={'production_action':copy.deepcopy(production_action),'media_transcripts':{m['id']:copy.deepcopy(m.get('transcript')) for m in candidate.get('media',[]) if any(old['id']==m['id'] and old.get('transcript')!=m.get('transcript') for old in project.get('media',[]))},'project':project['slug'],'revision':rev,'media_names':{m['id']:m.get('name') for m in candidate.get('media',[]) if any(old['id']==m['id'] and old.get('name')!=m.get('name') for old in project.get('media',[]))},'project_settings':{key:candidate[key] for key in ('subtitle_burn_in','captionTracks','captionStyle','productionBoard','productionRequests','characters','canvas') if key in candidate},'after_tracks':copy.deepcopy(candidate['tracks']),'timelineMagia':copy.deepcopy(candidate.get('timelineMagia')),'public':public,'tasks':tasks or [],'created':time.time()}
+    if noop:
+        public.update(noop=True,message='These settings are already in place. Inspect the next unfinished production stage. No generation was started.')
+        DRAFTS[token]['noop']=True
     return public
 
 def remember_replay(identifier,action,body):
@@ -329,6 +333,9 @@ def handle(app,action,body):
         import magia_intent
         intent_reply=magia_intent.chat(app,snapshot,message,body,context(snapshot,selected,scope))
         if intent_reply is not None:return intent_reply
+        import explainer
+        plan=explainer.chat(app,snapshot,message,body)
+        if plan is not None:return plan
         import lesson_layout
         lesson=lesson_layout.chat(app,snapshot,message,body)
         if lesson is not None:return lesson
@@ -480,7 +487,9 @@ def handle(app,action,body):
                 if fresh['label']!=draft['public']['label'] or fresh['summary']!=draft['public']['summary']:
                     raise ValueError('The project changed, so this suggestion now does something different. Review the refreshed suggestion '+fresh['id']+' (current revision '+editor_service.revision(project)+') and apply that one instead.')
                 moved=DRAFTS.pop(fresh['id']);moved['public']['id']=identifier;DRAFTS[identifier]=moved;draft=moved;rebased=True
-            if len([r for r in project.get('magiaChatEdits',[]) if r.get('status')=='active'])>=100:raise ValueError('Reset an earlier Magia edit before adding more.')
+            if draft.get('noop'):
+                return {'edit':{'id':identifier,'label':draft['public']['label'],'summary':draft['public']['summary'],'created':draft['created'],'status':'unchanged','jobs':[],'workspace':draft['public'].get('workspace','storyboard')},'noop':True,'revision':editor_service.revision(project),'message':'These settings already match. Nothing was changed or generated.'}
+            if draft['public'].get('workspace','timeline')!='storyboard' and len([r for r in project.get('magiaChatEdits',[]) if r.get('status')=='active' and r.get('workspace','timeline')!='storyboard'])>=100:raise ValueError('Reset an earlier timeline Magia edit before adding more. Storyboard planning and production do not use these slots.')
             candidate=copy.deepcopy(project);candidate['tracks']=copy.deepcopy(draft['after_tracks']);candidate.update(copy.deepcopy(draft.get('project_settings',{})))
             for media in candidate.get('media',[]):
                 if media['id'] in draft.get('media_names',{}):media['name']=draft['media_names'][media['id']]

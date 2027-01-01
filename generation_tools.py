@@ -50,12 +50,12 @@ def propose(app,project,body):
             import ace_music
             ace_music.check(params)
     if kind=='video':
-        width=params.get('width',project['canvas']['width']);height=params.get('height',project['canvas']['height']);w,h=min(((512,512),(896,512),(512,896),(1024,768),(768,1024)),key=lambda size:abs(size[0]/size[1]-width/height));params={**params,'width':w,'height':h}
+        width=params.get('width',project['canvas']['width']);height=params.get('height',project['canvas']['height']);w,h=min(((576,1024),(1024,576),(512,512),(896,512),(512,896),(1024,768),(768,1024)),key=lambda size:abs(size[0]/size[1]-width/height));params={**params,'width':w,'height':h}
     elif kind=='image' and 'width' not in params and 'height' not in params:
         params={**params,'width':project['canvas']['width'],'height':project['canvas']['height']}
     image_canvas={'width':params.get('width',project['canvas']['width']),'height':params.get('height',project['canvas']['height'])} if kind=='image' else None
     if kind=='image' and model not in getattr(app,'IMAGE_MODULES',{}):
-        desired=image_canvas['width']/image_canvas['height'];width,height=min(((512,512),(896,512),(512,896),(1024,768),(768,1024)),key=lambda size:abs(size[0]/size[1]-desired));params={**params,'width':width,'height':height}
+        desired=image_canvas['width']/image_canvas['height'];width,height=min(((576,1024),(1024,576),(512,512),(896,512),(512,896),(1024,768),(768,1024)),key=lambda size:abs(size[0]/size[1]-desired));params={**params,'width':width,'height':height}
     params=app.clamp_generation_params({**(app.default_params(project['canvas']) if kind!='music' else {}),**params,**({'image_model':model} if kind=='image' else {})},kind)
     return _store(app,production,project,body,kind,prompt,params,params.get('duration_seconds',30) if kind=='music' else params.get('frames',120)/24,refs,image_canvas,model)
 
