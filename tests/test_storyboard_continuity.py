@@ -47,6 +47,17 @@ class StoryboardContinuity(test_production_service.Production):
             with self.assertRaisesRegex(ValueError, message):
                 self.prepare({"action": "revise", "shot_ids": [shots[shot]["id"]], "fields": fields})
 
+    def test_approvals_saved_with_empty_settings_stay_valid(self):
+        self.plan()
+        shot = self.p["productionBoard"]["scenes"][1]
+        shot["continue_previous"] = False
+        saved = {**production.content(shot), "continue_previous": False, "source_media_id": None, "source_frame": None}
+        for value in (saved, {k: v for k, v in saved.items() if k != "video_style"}):
+            shot["approved_hash"] = production.digest(value)
+            self.assertTrue(production.approved(shot))
+        shot["prompt"] += " Changed."
+        self.assertFalse(production.approved(shot))
+
     def test_changing_the_source_asks_for_approval_again(self):
         self.plan()
         self.produce()

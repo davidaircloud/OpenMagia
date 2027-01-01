@@ -37,7 +37,11 @@ def preview_size(canvas):
 
 def shot_hash(shot):return digest({k:v for k,v in content(shot).items() if k!='video_style'})
 def legacy_shot_hash(shot):return digest(content(shot))
-def approved(shot):return bool(shot.get('approved_hash')) and shot['approved_hash'] in (shot_hash(shot),legacy_shot_hash(shot))
+def _full_hashes(shot):
+    """Hashes that also counted empty continuity settings, as some saved approvals do."""
+    value={**content(shot),**{k:shot.get(k) for k in CONTINUITY}}
+    return digest({k:v for k,v in value.items() if k!='video_style'}),digest(value)
+def approved(shot):return bool(shot.get('approved_hash')) and shot['approved_hash'] in (shot_hash(shot),legacy_shot_hash(shot),*_full_hashes(shot))
 def preview_hash(shot):return shot_hash(shot)
 
 H3='h3';MOTION='huashu-motion'
@@ -54,7 +58,7 @@ def motion_ready(app):
 def require_engine(app,engine):
     if engine==MOTION and not motion_ready(app):raise ValueError('Huashu Motion is not installed. Install it in Settings → Models → Skills, or use the h3 video engine.')
 def preview_current(shot,preview):
-    return bool(preview and preview.get('status')=='ready' and shot.get('preview_hash') in (preview_hash(shot),legacy_shot_hash(shot)))
+    return bool(preview and preview.get('status')=='ready' and shot.get('preview_hash') in (preview_hash(shot),legacy_shot_hash(shot),*_full_hashes(shot)))
 
 def tracks_hash(project):return digest({'tracks':project.get('tracks',[]),'captions':project.get('captionTracks',[])})
 
