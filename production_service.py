@@ -463,6 +463,8 @@ def dispatch(app,slug,spec):
                     if audio_notes:
                         scene['prompt']+=' Audio direction: '+audio_notes
                         scene['refined_prompt']=scene['prompt']
+                if kind=='video' and board.get('lesson') and request.get('mute_scene_audio') and not request.get('render_output'):
+                    scene['params']=app.clamp_generation_params({**scene['params'],'audio_mode':'silent'},kind)
                 if request['action']=='media':
                     scene['params']=copy.deepcopy(request['params']);scene['image_canvas']=copy.deepcopy(request.get('image_canvas'))
                 refs=app.scene_all_references(scene,p);app.validate_reference_availability(refs);app.validate_references(refs)

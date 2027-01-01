@@ -95,6 +95,18 @@ class Explainer(test_production_service.Production):
         self.assertEqual([(c.get("mask") or {}).get("type") for c in sorted(shown, key=lambda c: c["start"])], ["rounded", "circle", None])
         self.assertTrue(all(abs(c["start"] - c["in"]) < 1e-6 for c in shown), "lips stay with the voice")
 
+    def test_the_voice_is_heard_before_pictures_are_prepared(self):
+        self.planned()
+        self.make(self.step("voice"))
+        self.make(self.step("portrait"))
+        with patch.object(editor_jobs, "speech_ready", lambda *_: True), patch("editor_routes._handle") as start:
+            for _ in range(2):
+                self.assertNotIn("proposal", self.step("waiting"))
+            start.assert_called_once()
+            explainer._LISTENING = {key: 0 for key in explainer._LISTENING}
+            self.make(self.step("clips"))
+        self.assertEqual({s["params"]["audio_mode"] for s in self.p["scenes"] if s["generation_type"] == "video"}, {"silent"})
+
     def test_captions_keep_clear_of_the_presenter(self):
         self.planned()
         self.finish_all()

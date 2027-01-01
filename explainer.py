@@ -198,8 +198,9 @@ def _listen(app, project, voice):
     import editor_jobs
     if (voice.get("transcript") or {}).get("words") or not editor_jobs.speech_ready(app.ROOT):
         return False
-    if time.time() - _LISTENING.get(voice["id"], 0) < 120:
-        return True
+    if voice["id"] in _LISTENING:
+        # One try. Without word times the scenes share the time by their number of words.
+        return time.time() - _LISTENING[voice["id"]] < 120
     _LISTENING[voice["id"]] = time.time()
     import editor_routes
     try:
@@ -246,7 +247,9 @@ def next_step(app, project, body=None):
     if again == "portrait" or (not face and not face_busy):
         return answer("portrait", "Now the presenter’s picture. Check that the whole mouth is visible; that decides how well the lips follow the voice.",
                       generate("image", portrait_prompt(lesson), lesson["title"][:40] + " presenter", {"width": 1024, "height": 1024}))
-    listening = bool(voice) and _listen(app, project, voice)
+    if voice and _listen(app, project, voice):
+        # The word times change the project, so later steps are prepared after them.
+        return answer("waiting", "I’m listening to the voice to find where each sentence starts. Ask for the next step in a moment.")
     missing = [shot for shot in board["scenes"] if shot["id"] in made["clips"] and not any(made["clips"][shot["id"]][:2])]
     if missing and voice and again != "avatar":
         words = (voice.get("transcript") or {}).get("words") or ()
@@ -261,8 +264,6 @@ def next_step(app, project, body=None):
     waiting = [label for key, label in STEPS[:4] if (any(c[1] for c in made["clips"].values()) if key == "clips" else made[key][1])]
     if waiting:
         return answer("waiting", "Still being made: " + ", ".join(waiting).lower() + ". Ask for the next step when it is ready.")
-    if listening:
-        return answer("waiting", "I’m listening to the voice to find where each sentence starts. Ask for the next step in a moment.")
     if _edited(project, avatar) and not body.get("compose_again"):
         return answer("done", "The explainer is on the timeline. Play it, change anything you like, then export it with captions.")
     sections = [{"layout": shot.get("layout") or "together", "media_id": made["clips"][shot["id"]][0] if shot["id"] in made["clips"] else None, "say": shot.get("say", "")} for shot in board["scenes"]]
